@@ -12,6 +12,7 @@
     <PackageReference Include="xunit" Version="2.*" />
     <PackageReference Include="xunit.runner.visualstudio" Version="3.*" />
     <ProjectReference Include="..\Vroomserv.Helper.Core\Vroomserv.Helper.Core.csproj" />
+    <ProjectReference Include="..\Vroomserv.Helper.Tests.FakeServer\Vroomserv.Helper.Tests.FakeServer.csproj" />
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />

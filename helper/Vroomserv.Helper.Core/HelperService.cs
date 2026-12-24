@@ -53,6 +53,8 @@ public sealed class HelperService : IAsyncDisposable
         private set => _message = value;
     }
     public IReadOnlyCollection<Transfer> Transfers => [.. _transfers.Values];
+    /// <summary>Paired, but the last try did not reach the server.</summary>
+    public bool Unreachable { get; private set; }
     public TimeSpan MaxRetryDelay { get; init; } = TimeSpan.FromSeconds(30);
 
     public HelperService(string dataFolder, string? contentManagerFolder = null)
@@ -151,7 +153,16 @@ public sealed class HelperService : IAsyncDisposable
         Settings.SetToken(null);
         Settings.Save();
         State = ConnectionState.NotPaired;
+        Unreachable = false;
         Message = message;
+    }
+
+    /// <summary>Tries the server now, without waiting for the next try.</summary>
+    public async Task ReconnectAsync()
+    {
+        if (State == ConnectionState.Connected || Settings.ServerUrl is not { } url || Settings.GetToken() is not { } token) return;
+        await StopConnectionAsync();
+        Connect(url, token);
     }
 
     private void Connect(string url, string token)
@@ -160,6 +171,7 @@ public sealed class HelperService : IAsyncDisposable
         _api?.Dispose();
         _api = new ServerApi(url, token);
         State = ConnectionState.Connecting;
+        Unreachable = false;
         Message = null;
         var cancel = _connection.Token;
         _connectionTask = Task.Run(() => RunConnectionAsync(url, token, cancel));
@@ -197,6 +209,7 @@ public sealed class HelperService : IAsyncDisposable
                 State = ConnectionState.Connecting;
                 await hub.StartAsync(cancel);
                 State = ConnectionState.Connected;
+                Unreachable = false;
                 delay = TimeSpan.FromSeconds(1);
                 _log.Write("Connected.");
                 Message = null;
@@ -217,6 +230,7 @@ public sealed class HelperService : IAsyncDisposable
             }
 
             State = ConnectionState.Waiting;
+            Unreachable = true;
             try { await Task.Delay(delay, cancel); }
             catch (OperationCanceledException) { return; }
             delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, MaxRetryDelay.Ticks));

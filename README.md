@@ -56,9 +56,14 @@ Paste it into your container manager, or save it as `compose.yaml` and run `dock
 
 ### 2. Windows
 
-Download Vroom Helper from the releases page, open it and choose **Run the server on this PC**. The server is included.
+1. Download `vroomserv-windows-x64.zip` from the releases page and unzip all of it into a folder. There is nothing else to install.
+2. Open `VroomHelper.exe`. Keep the `server` folder next to it. The program is not signed, so Windows may say it protected your PC: choose **More info**, then **Run anyway**.
+3. Under **Run the server on this PC**, enter a username and a first password of 8 or more characters, then press **Start the server**.
+4. Windows Firewall may ask to allow access, for the server now and for the race server at your first race. Allow both, so friends can join.
 
-On your gaming PC, that is everything: it connects to your cars and tracks by itself. If Assetto Corsa is on a different PC, open Vroom Helper there too and pair it with a code.
+The window then shows the addresses of the web page. On the PC with Assetto Corsa, Vroom Helper connects to your cars and tracks by itself. If the game is on a different PC, open Vroom Helper there too and pair it with a code.
+
+The server runs only while Vroom Helper does. Closing the window leaves it running in the tray, next to the clock. **Quit** from the tray icon stops the server, and any race with it. The next time you open Vroom Helper the server starts again by itself; a race only starts when you press **Start**.
 
 ### 3. Linux program
 
@@ -73,7 +78,7 @@ Without `Vroomserv__DataPath` it uses `/data`.
 
 ## First-time setup
 
-If the server runs on the PC that has Assetto Corsa, Vroom Helper does steps 2 to 4 for you.
+If you use **Run the server on this PC** on the PC that has Assetto Corsa, Vroom Helper does steps 2 to 4 for you.
 
 1. Open `http://<your server>:8100` and sign in with the admin name and first password. You are asked to choose a new one.
 2. On the PC with Assetto Corsa, open **Vroom Helper**. It finds the game folder, or you choose it.

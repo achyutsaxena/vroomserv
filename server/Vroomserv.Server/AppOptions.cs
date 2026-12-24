@@ -13,6 +13,8 @@ public class AppOptions
     public string? JoinHost { get; set; }
     public string AdminName { get; set; } = "admin";
     public string? SetupPassword { get; set; }
+    /// <summary>A pairing code to accept from the start, under the same rules as one made on the Admin page.</summary>
+    public string? PairingCode { get; set; }
 
     public string EventsPath => Path.Combine(DataPath, "events");
     public string ThumbsPath => Path.Combine(DataPath, "thumbs");

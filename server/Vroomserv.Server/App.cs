@@ -126,6 +126,7 @@ public static class App
         }
 
         await services.GetRequiredService<Importer>().RunAsync();
+        services.GetRequiredService<PairingCodes>().Seed(options.PairingCode);
     }
 
     private static JsonStringEnumConverter EnumConverter() => new(JsonNamingPolicy.CamelCase);

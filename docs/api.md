@@ -105,7 +105,7 @@ SignalR hub `/hubs/app` (signed in). Server to browser: `raceChanged(RaceStatus)
 ## Vroom Helper
 Names and message types: `shared/Vroomserv.Shared/HelperProtocol.cs`.
 
-1. **Pair:** POST `/api/helper/pair` `{code}` returns `{token}`. The server stores only a hash. Limited attempts.
+1. **Pair:** POST `/api/helper/pair` `{code}` returns `{token}`. The server stores only a hash. Limited attempts. The code comes from the Admin page, or from `Vroomserv:PairingCode`, read once when the server starts, with the same rules (10 minutes, one use); one under 8 characters is ignored. Vroom Helper uses it for the server it starts itself.
 2. **Connect:** SignalR hub `/hubs/helper` with the token header. One helper at a time; a new connection replaces the old one. The server refuses a bad token with 401.
 3. **Catalogue:** after connecting and after a rescan, PUT `/api/helper/catalogue` with `CatalogueUpload` (gzip allowed). The reply is `{missingThumbs,raceServerNeeded?}`. It lists missing thumbnails; send each with PUT `/api/helper/thumbs/{hash}` (JPEG or PNG, 1 MB limit). A hash is 40 lowercase hex characters. `raceServerNeeded` is `"acServer"` or `"acServer.exe"` while the server has no race server program, otherwise null. The helper then sends that file from the game's `server` folder, before the pictures.
 4. **Race files:** the server calls `BuildRaceFiles(RaceFilesRequest)`. The helper replies with POST `/api/helper/transfers/{transferId}` and a zip holding files at their original AC paths:

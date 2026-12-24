@@ -30,6 +30,17 @@ public class PairingCodes
         }
     }
 
+    /// <summary>Takes the code the server was started with. A short one is ignored.</summary>
+    public void Seed(string? code)
+    {
+        if (code?.Trim() is not { Length: >= 8 } given) return;
+        lock (_lock)
+        {
+            _code = given;
+            _expires = DateTime.UtcNow.AddMinutes(10);
+        }
+    }
+
     /// <summary>A code works once.</summary>
     public bool Use(string? code)
     {

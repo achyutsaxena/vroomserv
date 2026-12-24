@@ -63,20 +63,49 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: 9.0.321
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.24.0
+          cache: npm
+          cache-dependency-path: web/package-lock.json
       - name: Test
         run: dotnet test helper/Vroomserv.Helper.Tests
-      - name: Build the download
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Build the screens
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+      - name: Build the Windows download
         shell: bash
         run: |
-          dotnet publish helper/Vroomserv.Helper -c Release -r win-x64 --self-contained \
-            -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none \
-            -p:Version="${GITHUB_REF_NAME#v}" -o out
+          version=0.0.0
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then version="${GITHUB_REF_NAME#v}"; fi
+          publish() {
+            dotnet publish "$1" -c Release -r win-x64 --self-contained \
+              -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=none \
+              -p:Version="$version" -o "$2" "${@:3}"
+          }
+          publish helper/Vroomserv.Helper out/helper
+          publish server/Vroomserv.Server out/server -p:Screens="$GITHUB_WORKSPACE/web/dist"
+          mkdir -p download/server
+          cp out/helper/VroomHelper.exe download/
+          cp out/server/Vroomserv.Server.exe download/server/
+          (cd download && 7z a ../vroomserv-windows-x64.zip .)
+      - name: Start the server from the download
+        shell: bash
+        run: |
+          7z x vroomserv-windows-x64.zip -o"$RUNNER_TEMP/unzipped"
+          export ASPNETCORE_URLS=http://127.0.0.1:8100 Vroomserv__SetupPassword=only-for-this-test
+          export Vroomserv__DataPath="$RUNNER_TEMP/data"
+          "$RUNNER_TEMP/unzipped/server/Vroomserv.Server.exe" &
+          curl -fsS --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:8100/healthz
+          curl -fsS http://127.0.0.1:8100/ | grep -q '<div id="root"'
+          kill %1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: startsWith(github.ref, 'refs/tags/v')
         with:
-          name: helper
-          path: out/VroomHelper.exe
+          name: windows
+          path: vroomserv-windows-x64.zip
           if-no-files-found: error
 
   image:

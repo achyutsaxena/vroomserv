@@ -16,6 +16,8 @@ public sealed class Settings
     /// <summary>The pairing token, encrypted for the current Windows user.</summary>
     public string? ProtectedToken { get; set; }
     public bool TrayHintShown { get; set; }
+    /// <summary>The server on this PC was started here, so it is started again with the app.</summary>
+    public bool RunServer { get; set; }
 
     public static string DefaultFolder =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VroomHelper");

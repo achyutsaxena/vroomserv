@@ -123,6 +123,8 @@ header nav a.active { color: var(--cream); border-bottom-color: var(--tan); }
 .mods .list { margin-top: 8px; }
 img.nopic { object-position: left center; background: var(--stripes); }
 div.nopic { background-image: var(--stripes); }
+/* The wide race screen has its own stripes, so the stand-in behind them is plain. A wallpaper replaces both. */
+@media (min-width: 760px) { .hero-stopped div.nopic { background-image: linear-gradient(var(--panel), var(--panel)); } }
 .evs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; margin-top: 14px; }
 .ev { background: var(--panel); display: flex; flex-direction: column; min-width: 0; }
 .ev .pic { height: 128px; background-size: cover; background-position: center; flex: none; }
@@ -195,7 +197,7 @@ input::placeholder { color: var(--dim); }
 .signin { min-height: 100vh; min-height: 100dvh; background: linear-gradient(90deg, var(--bg) 50%, #04130e00 64%), var(--wallpaper, var(--stripes)) right center / cover; display: flex; }
 .side { width: 560px; padding: 110px 90px 48px; background: var(--bg); border-right: 5px solid var(--green); }
 .signin-logo { display: block; width: 230px; height: 230px; margin: 0 0 30px -8px; object-fit: contain; }
-.signin-logo.wordmark { display: flex; align-items: center; justify-content: center; font-size: 46px; }
+.signin-logo.wordmark { display: flex; align-items: center; margin-left: 0; font-size: 46px; }
 .signin h1 { font-size: 42px; margin-bottom: 28px; }
 .signin .stack .btn { margin-top: 8px; }
 .signin-help { margin-top: 20px; }

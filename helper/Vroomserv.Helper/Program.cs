@@ -24,12 +24,14 @@ internal static class Program
 
         ApplicationConfiguration.Initialize();
         var service = new HelperService(data);
-        var window = new MainWindow(service);
+        using var server = new LocalServer(data, Path.Combine(AppContext.BaseDirectory, "server", "Vroomserv.Server.exe"));
+        var window = new MainWindow(service, server);
         _ = window.Handle; // so the signal below can reach it
 
         var waiting = ThreadPool.RegisterWaitForSingleObject(show,
             (_, _) => window.BeginInvoke(window.ShowFromTray), null, Timeout.Infinite, executeOnlyOnce: false);
         service.Start();
+        window.StartRememberedServer();
         Application.Run(window);
 
         waiting.Unregister(null);
