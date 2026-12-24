@@ -117,8 +117,10 @@ This project is not connected to Kunos Simulazioni or Content Manager.
 ## Development
 
 - `develop` is where the work happens. Send pull requests there.
-- `release` is what releases are built from. A version tag such as `v1.0.0` on it publishes the Docker image and the downloads.
-- `main` is the latest release. It is updated from `release` after every release.
+- `release` is what releases are built from. `develop` is merged into it for a new version, and a version tag such as `v1.0.0` on it publishes the Docker image and the downloads.
+- `main` is the latest release. `release` is merged into it after every release.
+
+A bug in a released version is fixed on a branch taken from `release`, for example `fix/join-link`. It is merged back into `release` for a new release such as `v1.0.1`, and into `develop` so the next version has the fix too.
 
 To build the Docker image yourself, run `docker build -t vroomserv .` in this folder.
 
