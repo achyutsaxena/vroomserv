@@ -175,4 +175,10 @@ jobs:
       - name: Merge into main
         env:
           GH_TOKEN: ${{ github.token }}
-        run: git push "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" "$GITHUB_SHA:refs/heads/main"
+        # main only takes commits whose checks have passed, and other runs of the same commit may still be busy.
+        run: |
+          for try in {1..20}; do
+            git push "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" "$GITHUB_SHA:refs/heads/main" && exit 0
+            sleep 30
+          done
+          exit 1

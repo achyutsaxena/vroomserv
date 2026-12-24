@@ -96,9 +96,6 @@ Name your logo `logo.png` (a PNG, up to 1 MB) and put it in the server's data fo
 | **Windows** | `%LOCALAPPDATA%\VroomHelper\server`, on the PC that runs the server. Paste that into the File Explorer address bar to open it. |
 | **Linux program** | The folder you set as `Vroomserv__DataPath`, for example `~/vroomserv` |
 
-## Letting friends join
-
-Friends need to reach ports 8100, 9600 (TCP and UDP) and 8081 on the server. A private network such as Tailscale is the safer choice. The web page uses plain HTTP, so do not open port 8100 to the internet without putting HTTPS in front of it.
 
 ## Updating
 
@@ -108,19 +105,11 @@ Your events and accounts are kept. A running race stops during an update.
 - **Windows:** quit Vroom Helper, then replace its folder with the new download.
 - **Linux program:** stop it, replace the file and start it again with the same data folder.
 
-## About the race server program
+## About vroomserv program
 
-Races use `acServer`, which comes with Assetto Corsa and belongs to Kunos Simulazioni. It is not included here. You need your own copy of the game.
+vroomserv use `acServer`, which comes with Assetto Corsa and belongs to Kunos Simulazioni. It is not included here. You need your own copy of the game.
 
 This project is not connected to Kunos Simulazioni or Content Manager.
-
-## Development
-
-- `develop` is where the work happens. Send pull requests there.
-- `release` is what releases are built from. `develop` is merged into it for a new version, and a version tag such as `v1.0.0` on it publishes the Docker image and the downloads.
-- `main` is the latest release. `release` is merged into it after every release.
-
-A bug in a released version is fixed on a branch taken from `release`, for example `fix/join-link`. It is merged back into `release` for a new release such as `v1.0.1`, and into `develop` so the next version has the fix too.
 
 To build the Docker image yourself, run `docker build -t vroomserv .` in this folder.
 
