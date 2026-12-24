@@ -83,7 +83,13 @@ If the server runs on the PC that has Assetto Corsa, Vroom Helper does steps 2 t
 
 ## Your own logo
 
-Put a PNG called `logo.png`, up to 1 MB, in the server's data folder. It replaces the name on the web page. With Docker, `docker cp logo.png vroomserv:/data/` does it.
+Name your logo `logo.png` (a PNG, up to 1 MB) and put it in the server's data folder. Then refresh the web page, and it replaces the name. To go back, delete the file.
+
+| | Where to put `logo.png` |
+|---|---|
+| **Docker Compose** | Run `docker cp logo.png vroomserv:/data/`. If you changed the compose file to keep the data in a folder of your own, put it in that folder. |
+| **Windows** | `%LOCALAPPDATA%\VroomHelper\server`, on the PC that runs the server. Paste that into the File Explorer address bar to open it. |
+| **Linux program** | The folder you set as `Vroomserv__DataPath`, for example `~/vroomserv` |
 
 ## Letting friends join
 
