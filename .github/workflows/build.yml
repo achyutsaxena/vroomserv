@@ -1,4 +1,5 @@
-# Tests on every push. A version tag (v1.2.3) also publishes the image and the downloads.
+# Tests on every push. A version tag (v1.2.3) on the release branch also publishes the image and the
+# downloads, and then brings main up to that release.
 name: Build
 
 on:
@@ -141,6 +142,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Check that the tag is on the release branch
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/release ||
+            { echo "::error::Releases are built from the release branch, and this tag is not on it."; exit 1; }
       - name: Publish the image
         run: |
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
@@ -154,3 +160,19 @@ jobs:
           merge-multiple: true
       - name: Create the release
         run: gh release create "$GITHUB_REF_NAME" downloads/* --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --generate-notes --verify-tag
+
+  main:
+    name: Bring main up to the release
+    needs: release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # move the main branch
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Merge into main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: git push "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" "$GITHUB_SHA:refs/heads/main"

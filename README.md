@@ -2,8 +2,6 @@
 
 Run Assetto Corsa race servers from a web page. Pick a track, drag in some cars, press **Create event**, then **Start**. The server folder, settings and files are handled for you.
 
-> **Not released yet.** The ways to install below are being prepared for the first release.
-
 ## What it does
 
 - **Create events by drag and drop**, with cars, skins, sessions, weather and the other server settings.
@@ -29,6 +27,8 @@ Vroom Helper only needs to be open when someone creates an event or downloads mo
 | **2. Windows** | Your gaming PC or another Windows PC, without Docker |
 | **3. Linux program** | A Linux server without Docker |
 
+Downloads are on the [releases page](https://github.com/achyutsaxena/vroomserv/releases). With 1 and 3 you also need Vroom Helper on the PC that has Assetto Corsa: it is in the Windows download.
+
 ### 1. Docker Compose
 
 ```yaml
@@ -52,7 +52,7 @@ volumes:
   data:
 ```
 
-Paste it into your container manager, or save it as `compose.yaml` and run `docker compose up -d`.
+Change the admin name and the first password, then paste it into your container manager, or save it as `compose.yaml` and run `docker compose up -d`.
 
 ### 2. Windows
 
@@ -81,7 +81,7 @@ Without `Vroomserv__DataPath` it uses `/data`.
 If you use **Run the server on this PC** on the PC that has Assetto Corsa, Vroom Helper does steps 2 to 4 for you.
 
 1. Open `http://<your server>:8100` and sign in with the admin name and first password. You are asked to choose a new one.
-2. On the PC with Assetto Corsa, open **Vroom Helper**. It finds the game folder, or you choose it.
+2. On the PC with Assetto Corsa, download and unzip `vroomserv-windows-x64.zip` and open **Vroom Helper**. It finds the game folder, or you choose it.
 3. In the web page, open **Admin** and get a pairing code. Type the server address and the code into Vroom Helper.
 4. Vroom Helper sends your cars, tracks and the race server program from your own copy of the game.
 5. Create an event and start it.
@@ -100,11 +100,27 @@ Name your logo `logo.png` (a PNG, up to 1 MB) and put it in the server's data fo
 
 Friends need to reach ports 8100, 9600 (TCP and UDP) and 8081 on the server. A private network such as Tailscale is the safer choice. The web page uses plain HTTP, so do not open port 8100 to the internet without putting HTTPS in front of it.
 
+## Updating
+
+Your events and accounts are kept. A running race stops during an update.
+
+- **Docker Compose:** run `docker compose pull` and then `docker compose up -d`, or pull the image again and redeploy in your container manager.
+- **Windows:** quit Vroom Helper, then replace its folder with the new download.
+- **Linux program:** stop it, replace the file and start it again with the same data folder.
+
 ## About the race server program
 
 Races use `acServer`, which comes with Assetto Corsa and belongs to Kunos Simulazioni. It is not included here. You need your own copy of the game.
 
 This project is not connected to Kunos Simulazioni or Content Manager.
+
+## Development
+
+- `develop` is where the work happens. Send pull requests there.
+- `release` is what releases are built from. A version tag such as `v1.0.0` on it publishes the Docker image and the downloads.
+- `main` is the latest release. It is updated from `release` after every release.
+
+To build the Docker image yourself, run `docker build -t vroomserv .` in this folder.
 
 ## Licence
 
