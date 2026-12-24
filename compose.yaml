@@ -1,0 +1,19 @@
+services:
+  vroomserv:
+    image: ghcr.io/achyutsaxena/vroomserv:latest
+    # To build from this source instead, swap the line above for:  build: .
+    container_name: vroomserv
+    restart: unless-stopped
+    init: true
+    environment:
+      Vroomserv__AdminName: admin
+      Vroomserv__SetupPassword: change-me
+    ports:
+      - "8100:8100"      # web page
+      - "9600:9600/tcp"  # race
+      - "9600:9600/udp"  # race
+      - "8081:8081"      # race details for Content Manager
+    volumes:
+      - data:/data
+volumes:
+  data:

@@ -1,0 +1,11 @@
+# Only what the image is built from is sent to Docker.
+*
+!global.json
+!web
+!shared
+!server/Vroomserv.Server
+**/bin
+**/obj
+**/node_modules
+**/dist
+**/*.db*

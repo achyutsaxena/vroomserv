@@ -26,9 +26,8 @@ Vroom Helper only needs to be open when someone creates an event or downloads mo
 | | Best for |
 |---|---|
 | **1. Docker Compose** | A home server or NAS, with any container manager or the command line |
-| **2. Windows program** | A Windows PC or server without Docker |
+| **2. Windows** | Your gaming PC or another Windows PC, without Docker |
 | **3. Linux program** | A Linux server without Docker |
-| **4. Everything on one PC** | Hosting from your gaming PC, set up by Vroom Helper |
 
 ### 1. Docker Compose
 
@@ -55,25 +54,36 @@ volumes:
 
 Paste it into your container manager, or save it as `compose.yaml` and run `docker compose up -d`.
 
-### 2. Windows program
+### 2. Windows
 
-Download the server for Windows from the releases page, set the admin name and a first password, and run it.
+Download Vroom Helper from the releases page, open it and choose **Run the server on this PC**. The server is included.
+
+On your gaming PC, that is everything: it connects to your cars and tracks by itself. If Assetto Corsa is on a different PC, open Vroom Helper there too and pair it with a code.
 
 ### 3. Linux program
 
-Download the server for Linux from the releases page, set the admin name and a first password, and run it. It needs a 64-bit PC processor.
+Download the server for Linux from the releases page. It is one file, for a 64-bit PC processor. Set the admin name, a first password and a folder for its data, and run it:
 
-### 4. Everything on one PC
+```sh
+chmod +x vroomserv-linux-x64
+Vroomserv__AdminName=admin Vroomserv__SetupPassword=change-me Vroomserv__DataPath="$HOME/vroomserv" ./vroomserv-linux-x64
+```
 
-Open Vroom Helper and choose **Run everything on this PC**. It starts the server and connects to it by itself.
+Without `Vroomserv__DataPath` it uses `/data`.
 
 ## First-time setup
+
+If the server runs on the PC that has Assetto Corsa, Vroom Helper does steps 2 to 4 for you.
 
 1. Open `http://<your server>:8100` and sign in with the admin name and first password. You are asked to choose a new one.
 2. On the PC with Assetto Corsa, open **Vroom Helper**. It finds the game folder, or you choose it.
 3. In the web page, open **Admin** and get a pairing code. Type the server address and the code into Vroom Helper.
 4. Vroom Helper sends your cars, tracks and the race server program from your own copy of the game.
 5. Create an event and start it.
+
+## Your own logo
+
+Put a PNG called `logo.png`, up to 1 MB, in the server's data folder. It replaces the name on the web page. With Docker, `docker cp logo.png vroomserv:/data/` does it.
 
 ## Letting friends join
 

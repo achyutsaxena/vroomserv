@@ -1,0 +1,2 @@
+# Compared byte for byte by the tests, so git must not change their line endings.
+server/Vroomserv.Server.Tests/Fixtures/** -text

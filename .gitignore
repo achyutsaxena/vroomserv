@@ -7,7 +7,7 @@ publish/
 *.user
 .vs/
 .env
-data/
+/data/
 
 # Private notes and artwork, kept on the owner's computer only
 /project.md
@@ -16,6 +16,8 @@ data/
 /GLOSSARY.md
 /docs/decisions/
 /design/
+/deploy/
+/private/
 
 # The race server program belongs to Kunos
 acServer

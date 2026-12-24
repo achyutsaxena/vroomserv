@@ -1,0 +1,6 @@
+# The app's data in development. On Windows this is the same folder as Data/, so the code stays in.
+/Vroomserv.Server/data/*
+!/Vroomserv.Server/data/*.cs
+!/Vroomserv.Server/data/Migrations/
+bin/
+obj/

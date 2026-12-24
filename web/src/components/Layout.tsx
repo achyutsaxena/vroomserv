@@ -1,0 +1,98 @@
+import { branding } from '@branding';
+import { useEffect, useState } from 'react';
+import { NavLink, Outlet, useLocation } from 'react-router';
+import { useApp } from '../state/app.tsx';
+import { Dialog } from './Dialog.tsx';
+import { Menu } from './Menu.tsx';
+import { PasswordForm } from './PasswordForm.tsx';
+import { Dot, Logo } from './ui.tsx';
+
+export function Layout() {
+  const { me, helper, reconnecting, notices, dismiss, notify, setMe, signOut } = useApp();
+  const [password, setPassword] = useState(false);
+  const { pathname } = useLocation();
+
+  // Braces matter: scrollTo returns a promise in new browsers, which React would take for a cleanup.
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [pathname]);
+
+  const connected = helper.data?.connected;
+  const tabs = [
+    ['/', 'Race'],
+    ['/events', 'Events'],
+    ['/create', 'Create'],
+    ['/downloads', 'Downloads'],
+    ...(me.role === 'admin' ? [['/admin', 'Admin']] : []),
+  ] as [string, string][];
+
+  return (
+    <>
+      <a className="skip" href="#main">
+        Skip to content
+      </a>
+      <header className="top">
+        <NavLink to="/" className="brand" aria-label={`${branding.name}, race`}>
+          <Logo />
+        </NavLink>
+        <nav aria-label="Main">
+          {tabs.map(([to, label]) => (
+            <NavLink key={to} to={to} end={to === '/'}>
+              {label}
+            </NavLink>
+          ))}
+        </nav>
+        {helper.data && (
+          <span className="helper">
+            <Dot tone={connected ? 'on' : 'off'} />
+            <span className="wide-only">Vroom </span>
+            <span>Helper {connected ? 'on' : 'off'}</span>
+          </span>
+        )}
+        <Menu
+          className="user"
+          label={me.username}
+          items={[
+            { label: 'Change password', onSelect: () => setPassword(true) },
+            { label: 'Sign out', onSelect: () => void signOut() },
+          ]}
+        />
+      </header>
+      {reconnecting && (
+        <p className="banner" role="status">
+          <Dot tone="wait" />
+          Reconnecting. What you see may be out of date.
+        </p>
+      )}
+      <main id="main">
+        <Outlet />
+      </main>
+      <div className="notices" aria-live="polite">
+        {notices.map((n) => (
+          <div key={n.id} className={n.error ? 'notice error' : 'notice'} role={n.error ? 'alert' : 'status'}>
+            <span>{n.text}</span>
+            <button type="button" className="link" onClick={() => dismiss(n.id)}>
+              Close
+            </button>
+          </div>
+        ))}
+      </div>
+      {password && (
+        <Dialog title="Change password" onClose={() => setPassword(false)}>
+          <PasswordForm
+            currentLabel="Current password"
+            submitLabel="Change password"
+            onDone={(updated) => {
+              setMe(updated);
+              setPassword(false);
+              notify('Password changed.');
+            }}
+          />
+          <button type="button" className="link" onClick={() => setPassword(false)}>
+            Cancel
+          </button>
+        </Dialog>
+      )}
+    </>
+  );
+}
