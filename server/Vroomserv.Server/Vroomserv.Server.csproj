@@ -18,7 +18,7 @@
     <GenerateEmbeddedFilesManifest>true</GenerateEmbeddedFilesManifest>
   </PropertyGroup>
   <ItemGroup Condition="'$(Screens)' != ''">
-    <EmbeddedResource Include="$(Screens)/**" Link="wwwroot\%(RecursiveDir)%(Filename)%(Extension)" />
+    <EmbeddedResource Include="$(Screens)/**" Link="wwwroot$([System.IO.Path]::DirectorySeparatorChar)%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
   <!-- Used by deploy/package.ps1, which builds the container image without Docker. -->
   <PropertyGroup>
