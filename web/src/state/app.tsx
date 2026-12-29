@@ -1,7 +1,7 @@
 import { HubConnectionBuilder, HubConnectionState, LogLevel } from '@microsoft/signalr';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api/index.ts';
-import type { Catalogue, EventSummary, HelperStatus, Me, RaceStatus } from '../api/types.ts';
+import type { Catalogue, EventSummary, HelperStatus, Me, Person, RaceStatus } from '../api/types.ts';
 import { useResource, type Resource } from './useResource.ts';
 
 export interface Notice {
@@ -12,7 +12,10 @@ export interface Notice {
 
 interface AppState {
   me: Me;
+  /** The signed-in user's own Vroom Helper. */
   helper: Resource<HelperStatus>;
+  /** Everyone with a library. */
+  people: Resource<Person[]>;
   race: Resource<RaceStatus>;
   events: Resource<EventSummary[]>;
   catalogue: Resource<Catalogue>;
@@ -42,6 +45,7 @@ export function AppProvider(props: {
   children: ReactNode;
 }) {
   const helper = useResource(api.helperStatus);
+  const people = useResource(api.people);
   const race = useResource(api.race);
   const events = useResource(api.events);
   const catalogue = useResource(api.catalogue);
@@ -60,7 +64,8 @@ export function AppProvider(props: {
     [dismiss],
   );
 
-  const { reload: reloadHelper, set: setHelper } = helper;
+  const { reload: reloadHelper } = helper;
+  const { reload: reloadPeople } = people;
   const { reload: reloadRace, set: setRace } = race;
   const { reload: reloadEvents } = events;
   const { reload: reloadCatalogue } = catalogue;
@@ -68,6 +73,7 @@ export function AppProvider(props: {
   useEffect(() => {
     const reloadAll = () => {
       void reloadHelper();
+      void reloadPeople();
       void reloadRace();
       void reloadEvents();
       void reloadCatalogue();
@@ -91,11 +97,16 @@ export function AppProvider(props: {
       void reloadEvents();
       changed();
     });
-    connection.on('helperChanged', (status: HelperStatus) => {
-      setHelper(status);
+    connection.on('helperChanged', () => {
+      void reloadHelper();
+      void reloadPeople();
       changed();
     });
-    connection.on('catalogueChanged', () => void reloadCatalogue());
+    connection.on('catalogueChanged', () => {
+      void reloadCatalogue();
+      void reloadHelper();
+      void reloadPeople();
+    });
     connection.onreconnecting(() => setReconnecting(true));
     connection.onreconnected(() => {
       setReconnecting(false);
@@ -126,13 +137,14 @@ export function AppProvider(props: {
       window.clearTimeout(retry);
       void connection.stop();
     };
-  }, [reloadHelper, reloadRace, reloadEvents, reloadCatalogue, setHelper, setRace]);
+  }, [reloadHelper, reloadPeople, reloadRace, reloadEvents, reloadCatalogue, setRace]);
 
   const value: AppState = {
     me: props.me,
     setMe: props.setMe,
     signOut: props.signOut,
     helper,
+    people,
     race,
     events,
     catalogue,

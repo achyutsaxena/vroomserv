@@ -2,7 +2,7 @@
 
 The server, screens and Vroom Helper are built against this. Change it here first. JSON is camelCase, enums are camelCase strings, times are ISO 8601 UTC. User and event ids are integers, and optional fields are sent as null. Errors are `{ "message": "plain sentence for the user", "code"?: "..." }`.
 
-All `/api` routes need a signed-in user except branding, login, pairing and helper routes. Helper routes need the `X-Helper-Token` header. While `mustChangePassword` is true, only `me`, `logout`, `change-password` and branding work (403, code `mustChangePassword`). Changing requests from another origin are refused.
+All `/api` routes need a signed-in user except branding, login, pairing and helper routes. Helper routes need the `X-Helper-Token` header, which also says whose helper it is, and `X-Helper-Protocol: 2`. While `mustChangePassword` is true, only `me`, `logout`, `change-password` and branding work (403, code `mustChangePassword`). Changing requests from another origin are refused.
 
 ## Branding
 Both routes are public, because the sign-in page needs them.
@@ -19,20 +19,32 @@ Both routes are public, because the sign-in page needs them.
 | POST `/api/auth/logout` | | 204 |
 | GET `/api/auth/me` | | `Me` = `{id,username,role:"admin"\|"driver",mustChangePassword}`; 401 |
 | POST `/api/auth/change-password` | `{currentPassword,newPassword}` | `Me`. Minimum 8 characters |
-| GET `/api/users` (admin) | | `[{id,username,role,online,lastSeen?,temporaryPasswordPending}]` |
+| GET `/api/users` (admin) | | `[{id,username,role,online,lastSeen?,temporaryPasswordPending,sharing?:{connected,carCount,trackCount}}]`. `sharing` is null when that user has no paired PC |
 | POST `/api/users` (admin) | `{username}` | `{user,temporaryPassword}` shown once |
 | POST `/api/users/{id}/reset-password` (admin) | | `{temporaryPassword}`; signs the user out everywhere |
-| DELETE `/api/users/{id}` (admin) | | 204. The admin cannot be removed. Their events stay |
+| DELETE `/api/users/{id}` (admin) | | 204. The admin cannot be removed. Their events stay; their pairing and library go |
+
+## Libraries and versions
+A **library** is one user's cars and tracks. The **catalogue** is all libraries together.
+
+The **version** of a car or track is a hash of its race files, from `ContentVersion.Of` in `shared/`. Two copies with the same id and version are one catalogue entry with several owners. The same id with another version is a separate entry. A player whose version differs from the event's is refused by the race server.
+
+- Race files of a car: `data.acd`. Of a track: `models.ini` and every `models_<layout>.ini` whose layout is a safe folder name, and `surfaces.ini` and `drs_zones.ini` in `data/` and in each `<layout>/data/`. Paths are relative to the car or track folder.
+- An entry takes its name, brand, size and pictures from the owner with the lowest user id. Its skins are those of all owners, each id once.
+- An id counts as original content when any library says so.
+- An empty version means the race files are not known yet: a library saved before versions existed, or a file that could not be read during the scan. A car without `data.acd` has the version of an empty list.
 
 ## Catalogue
 | Route | Reply |
 |---|---|
 | GET `/api/catalogue` | `{updatedAt?,cars:[Car],tracks:[Track]}` |
-| GET `/api/catalogue/cars/{id}/skins` | `[{id,name,thumbUrl?}]` |
+| GET `/api/catalogue/cars/{id}/skins?version=` | `[{id,name,thumbUrl?}]` |
 | GET `/api/thumbs/{hash}` | JPEG or PNG, cached for ever |
 
-`Car` = `{id,name,brand?,original,problem?,sizeBytes,thumbUrl?,skinCount}`.
-`Track` = `{id,name,original,sizeBytes,layouts:[{id,name,pitboxes?,length?,previewUrl?,outlineUrl?}]}`.
+`Car` = `{id,version,owners:[userId],name,brand?,original,problem?,sizeBytes,thumbUrl?,skinCount}`.
+`Track` = `{id,version,owners:[userId],name,original,sizeBytes,layouts:[{id,name,pitboxes?,length?,previewUrl?,outlineUrl?}]}`.
+
+The browser works out the labels itself: "You have this" when `owners` holds the signed-in user, "You have a different version" when they own another entry with the same id, and "Sam's version" when an id has several entries. Names and who is online come from `/api/helper/people`.
 
 ## Events
 | Route | Body | Reply |
@@ -45,6 +57,8 @@ Both routes are public, because the sign-in page needs them.
 | DELETE `/api/events/{id}` | | 204; 409 while running or preparing |
 | POST `/api/events/{id}/duplicate` | | `EventDetail`, owned by the caller |
 | POST `/api/events/{id}/get-ready` | | 202; progress arrives as `eventsChanged`. Used to try again by hand |
+| POST `/api/events/{id}/use-new-versions` | | `EventDetail`. Moves every item in `outdated` that has `hasNew` to its new version and gets the event ready. Owner or admin; 409 while running or preparing |
+| GET `/api/events/{id}/downloads` | | `DownloadPlan`, for the signed-in user |
 
 Starting can also return 409 codes `notReady` and `noRaceServer`. A download the helper cannot begin returns 502 with its reason.
 
@@ -53,14 +67,17 @@ Starting can also return 409 codes `notReady` and `noRaceServer`. A download the
 | POST `/api/events/{id}/start` | `{confirm:boolean}` | `RaceStatus`; 409 code `driversConnected` with `drivers` (a list of `{name,car}`) when another race has drivers and `confirm` is false |
 | GET `/api/settings/schema` | | `[SettingGroup]` |
 
-`EventSummary` = `{id,name,state:"draft"|"preparing"|"ready",running,problem?,note?,trackId,layoutId,trackName,layoutName?,previewUrl?,carCount,slots,imported,ownerName?,canEdit,downloadBytes}`. `problem` is why the last get-ready failed. `waitingForHelper:boolean` is also included.
+`EventSummary` = `{id,name,state:"draft"|"preparing"|"ready",running,problem?,note?,trackId,layoutId,trackName,layoutName?,previewUrl?,carCount,slots,imported,ownerName?,canEdit,downloadBytes}`. `problem` is why the last get-ready failed. Also included:
+- `waitingForFiles:boolean`: the race files are still being uploaded for the first time.
+- `outdated:[{kind:"car"|"track",id,name,changedBy?,hasNew}]`: mods in the event's version that nobody has any more. `changedBy` is the id of the user whose library had that version and now has another. The new version is theirs, otherwise the default entry. `hasNew` is false when nobody shares that id.
+- `different:[{kind,id,name,version}]`: mods the signed-in user has in another version than the event; `version` is the event's. Items in `outdated` and original content are left out.
 
-**Getting ready never needs a second click.** If the helper is off, a prepare request succeeds and the event stays a draft with `waitingForHelper` true. When the helper connects, every waiting event is prepared, one at a time. The wait is stored, so it survives a restart. Saving without `prepare`, or deleting, ends it.
+**Getting ready never needs a second click, or anyone's PC.** The server copies the race files it already has. Only when a file of a first upload has not arrived yet does the event stay a draft with `waitingForFiles` true; it is prepared by itself when the last one arrives. The wait is stored, so it survives a restart. Saving without `prepare`, or deleting, ends it.
 
 `EventInput`:
 ```
-{ name, trackId, layoutId,
-  cars: [{ carId, count, skins: string[] }],        // skins[i] is for the i-th car; missing means automatic
+{ name, trackId, trackVersion?, layoutId,
+  cars: [{ carId, version?, count, skins: string[] }],        // skins[i] is for the i-th car; missing means automatic
   sessions: {
     booking:  { enabled, minutes },
     practice: { enabled, minutes, open },
@@ -72,6 +89,8 @@ Starting can also return 409 codes `notReady` and `noRaceServer`. A download the
   csp: { required, minVersion },
   settings: { "SERVER.ABS_ALLOWED": "1", ... } }    // keys from the schema only
 ```
+A missing version is filled in from the default entry when the event is saved: the event owner's own, then the admin's, then the owner with the lowest user id. Events made before versions existed, and imported ones, keep null until they are made ready again, which records the versions that were used; null matches every version, so nothing is reported as outdated or different. An event holds one version of each id.
+
 `EventDetail` = `EventSummary` fields plus `input: EventInput` and `carNames: {id:name}`. Secret settings are left out unless `canEdit`.
 
 `SettingGroup` = `{title,fields:[{key,label,help?,type:"number"|"toggle"|"select"|"text"|"secret",min?,max?,step?,unit?,options?:[{value,label}],default}]}`.
@@ -89,35 +108,53 @@ Slots are the sum of `count` (1 to the layout's pit boxes when known, never abov
 `joinUrl` = `acmanager://race/online/join?ip=<host>&httpPort=<port>`. The host is `JoinHost` from the configuration, otherwise the host the browser used.
 
 ## Downloads
-GET `/api/downloads/cars/{id}`, `/api/downloads/tracks/{id}`, `/api/downloads/events/{id}` stream a zip. 403 code `original`, 503 code `helperOff`. An event download leaves out original content. Nothing is written to the server's disk.
+| Route | Reply |
+|---|---|
+| GET `/api/downloads/cars/{id}?version=`, `/api/downloads/tracks/{id}?version=` | a zip with that mod, from any online owner of that version. Without `version`, the default entry |
+| GET `/api/downloads/events/{id}?from={userId}` | a zip with the items of that user's part of the plan. 409 code `planChanged` when `from` is missing or the plan no longer has that part |
+
+403 code `original`, 404 when nobody shares that version, 503 code `helperOff` when every owner is offline. Nothing is written to the server's disk. A download never needs a helper on the downloader's side.
+
+`DownloadPlan` = `{parts:[{userId,username,online,items:[Item],sizeBytes}],have:[Item],missing:[Item],original:[Item]}`, `Item` = `{kind,id,version,name,sizeBytes}`.
+- `have`: in the signed-in user's own library in the right version. Empty for someone without a library.
+- `parts`: the rest. One part when a single online user has everything. Otherwise repeatedly the online user with the most remaining items, then the same with offline users.
+- `missing`: shared by nobody in that version. `original`: must be owned.
 
 ## Admin
 | Route | Reply |
 |---|---|
 | GET `/api/activity?limit=50` | `[{at,text}]` newest first |
-| GET `/api/helper/status` (any user) | `{connected,paired,carCount,trackCount,catalogueUpdatedAt?,raceServerReady}` |
-| POST `/api/helper/pairing-code` | `{code,expiresAt}`; 8 characters, one use, 10 minutes; replaces any earlier code |
-| POST `/api/helper/disconnect` | 204; revokes the token and drops the connection |
+| POST `/api/helper/disconnect/{userId}` | 204; disconnects that user's PC, as below |
+
+## My Vroom Helper
+For every signed-in user, about their own PC. One PC per user.
+
+| Route | Reply |
+|---|---|
+| GET `/api/helper/status` | `{paired,connected,updateNeeded,carCount,trackCount,filesLeft,catalogueUpdatedAt?}`. `filesLeft` counts versions whose race files have not arrived. `updateNeeded` is true after an old Vroom Helper tried to connect |
+| GET `/api/helper/people` | `[{userId,username,connected,carCount,trackCount}]`, everyone with a library |
+| POST `/api/helper/pairing-code` | `{code,expiresAt}`; 8 characters, one use, 10 minutes; replaces the user's earlier code |
+| POST `/api/helper/disconnect` | 204; revokes the token, drops the connection and removes the library. Ready events keep their files |
+| GET `/api/race-server` | `{ready}`, whether the server has the race server program |
 
 ## Live updates
-SignalR hub `/hubs/app` (signed in). Server to browser: `raceChanged(RaceStatus)`, `eventsChanged()`, `helperChanged(HelperStatus)`, `catalogueChanged()`.
+SignalR hub `/hubs/app` (signed in). Server to browser: `raceChanged(RaceStatus)`, `eventsChanged()`, `helperChanged()` (anyone's helper: ask again for status and people; at most about once a second while files arrive), `catalogueChanged()`.
 
 ## Vroom Helper
 Names and message types: `shared/Vroomserv.Shared/HelperProtocol.cs`.
 
-1. **Pair:** POST `/api/helper/pair` `{code}` returns `{token}`. The server stores only a hash. Limited attempts. The code comes from the Admin page, or from `Vroomserv:PairingCode`, read once when the server starts, with the same rules (10 minutes, one use); one under 8 characters is ignored. Vroom Helper uses it for the server it starts itself.
-2. **Connect:** SignalR hub `/hubs/helper` with the token header. One helper at a time; a new connection replaces the old one. The server refuses a bad token with 401.
-3. **Catalogue:** after connecting and after a rescan, PUT `/api/helper/catalogue` with `CatalogueUpload` (gzip allowed). The reply is `{missingThumbs,raceServerNeeded?}`. It lists missing thumbnails; send each with PUT `/api/helper/thumbs/{hash}` (JPEG or PNG, 1 MB limit). A hash is 40 lowercase hex characters. `raceServerNeeded` is `"acServer"` or `"acServer.exe"` while the server has no race server program, otherwise null. The helper then sends that file from the game's `server` folder, before the pictures.
-4. **Race files:** the server calls `BuildRaceFiles(RaceFilesRequest)`. The helper replies with POST `/api/helper/transfers/{transferId}` and a zip holding files at their original AC paths:
-   - `content/cars/<car>/data.acd` for each car
-   - `content/tracks/<track>/models.ini`, or `models_<layout>.ini` for a named layout
-   - `content/tracks/<track>/[<layout>/]data/surfaces.ini`, and `drs_zones.ini` when it exists
-   - `system/data/surfaces.ini`
-5. **Mods:** the server calls `SendMods(ModsRequest)`. The helper POSTs to the same route with a zip, uncompressed entries, holding the whole folders under `content/cars/<id>/` and `content/tracks/<id>/`. It is streamed, never built on disk first.
-6. **Failure:** POST `/api/helper/transfers/{transferId}/error` with `TransferError`. **Cancel:** the server calls `CancelTransfer(transferId)`.
+1. **Pair:** POST `/api/helper/pair` `{code}` returns `{token}`. The server stores only a hash. Limited attempts. Spaces in the code are ignored. The code belongs to the user who made it on their Vroom Helper page, and pairing replaces that user's earlier PC. `Vroomserv:PairingCode`, read once when the server starts, belongs to the admin and has the same rules (10 minutes, one use); one under 8 characters is ignored. Vroom Helper uses it for the server it starts itself.
+2. **Connect:** SignalR hub `/hubs/helper` with both headers. One connection per user; a new one replaces the old one. 401 for a bad token. 426 on every helper route, pairing included, when `X-Helper-Protocol` is missing or lower than 2: "This Vroom Helper is too old. Download the new one."
+3. **Library:** after connecting and after a rescan, PUT `/api/helper/catalogue` with `CatalogueUpload` (gzip allowed). It replaces the user's library. The reply is `{missingThumbs,raceServerNeeded?,missingFiles}`, handled in this order: race server program, race files, pictures.
+4. **Race files:** `missingFiles` lists versions the server does not have. Send each with PUT `/api/helper/race-files/{version}`, a zip holding only that item's race files at their relative paths. `gameVersion` is the version of the game's own `system/data/surfaces.ini`, sent the same way as one entry named `surfaces.ini`. The server works out the version from what it receives: 204; 400 when it does not match or holds another path; 404 when it is not in this user's library; 413 above 50 MB, or when the library's race files pass 500 MB together.
+5. **Pictures:** send each hash in `missingThumbs` with PUT `/api/helper/thumbs/{hash}` (JPEG or PNG, 1 MB limit). A hash is 40 lowercase hex characters.
+6. **Mods:** the server calls `SendMods(ModsRequest)` on one owner's helper. It replies with POST `/api/helper/transfers/{transferId}` and a zip, uncompressed entries, holding the whole folders under `content/cars/<id>/` and `content/tracks/<id>/`. It is streamed, never built on disk first. The helper refuses an item whose version is no longer the requested one. A transfer accepts only the helper it was sent to; for any other it does not exist (404).
+   **Failure:** POST `/api/helper/transfers/{transferId}/error` with `TransferError`. **Cancel:** the server calls `CancelTransfer(transferId)`.
 7. **Race server program:** PUT `/api/helper/race-server` with the file as the body. 204; 400 when it is not the official file for the server's system (checked by SHA-256, because the server runs it); 413 above 32 MB; 409 when one is already in place.
 
 ## Race files on the server
+`/data/race-files/<version>/` holds the race files of every library, once per version, at their relative paths. A version no library uses is deleted. `/data/libraries/<userId>.json` is each library. Getting an event ready copies the files it needs into its own folder, with `system/data/surfaces.ini` from the library of the track's owner, so it does not depend on them afterwards.
+
 An event folder is `/data/events/<id>/` with `cfg/`, `content/` and `system/`. `acServer` is shared and runs with the event folder as its working directory. The server uses the file at `AcServerPath` when it exists, otherwise the one Vroom Helper sent, kept in `/data/race-server/`.
 
 When CSP is required, as in every existing event:

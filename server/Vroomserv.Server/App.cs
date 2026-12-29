@@ -54,6 +54,7 @@ public static class App
         services.AddSingleton<Notifier>();
         services.AddSingleton<ActivityLog>();
         services.AddSingleton<CatalogueStore>();
+        services.AddSingleton<RaceFileStore>();
         services.AddSingleton<Transfers>();
         services.AddSingleton<HelperConnection>();
         services.AddSingleton<EventService>();
@@ -112,6 +113,7 @@ public static class App
         var services = app.Services;
         var options = services.GetRequiredService<AppOptions>();
         Directory.CreateDirectory(options.EventsPath);
+        foreach (var folder in Directory.GetDirectories(options.EventsPath)) FileTree.OpenResults(folder);
         Directory.CreateDirectory(options.ThumbsPath);
         if (Directory.Exists(options.TempPath)) Directory.Delete(options.TempPath, true);
         Directory.CreateDirectory(options.TempPath);
@@ -120,13 +122,13 @@ public static class App
         {
             await db.Database.MigrateAsync();
             await FirstAdmin.CreateAsync(db, options);
-            await db.Events.Where(e => e.State == EventState.Preparing).ExecuteUpdateAsync(set => set
-                .SetProperty(e => e.State, EventState.Draft)
-                .SetProperty(e => e.WaitingForHelper, true));
+            var adminId = await db.Users.Where(u => u.Role == Role.Admin).OrderBy(u => u.Id).Select(u => u.Id).FirstAsync();
+            services.GetRequiredService<CatalogueStore>().Load(adminId);
+            services.GetRequiredService<PairingCodes>().Seed(adminId, options.PairingCode);
         }
+        services.GetRequiredService<RaceFileStore>().Cleanup();
 
         await services.GetRequiredService<Importer>().RunAsync();
-        services.GetRequiredService<PairingCodes>().Seed(options.PairingCode);
     }
 
     private static JsonStringEnumConverter EnumConverter() => new(JsonNamingPolicy.CamelCase);

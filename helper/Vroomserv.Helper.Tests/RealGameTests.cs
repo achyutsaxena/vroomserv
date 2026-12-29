@@ -3,7 +3,6 @@ using System.IO.Compression;
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using Vroomserv.Helper.Core;
-using Vroomserv.Shared;
 using Xunit.Abstractions;
 
 namespace Vroomserv.Helper.Tests;
@@ -100,29 +99,36 @@ public sealed class RealGameTests(ITestOutputHelper output) : IDisposable
                 .Select(m => m.Groups[1].Value).Distinct().ToList();
             var installed = cars.Where(c => scan.Cars.TryGetValue(c, out var car) && car.Problem is null).ToList();
 
-            var files = TransferFiles.ForRace(scan, new RaceFilesRequest("t", track, layout, installed));
+            foreach (var car in installed)
+                Assert.Equal("data.acd", Assert.Single(TransferFiles.ForVersion(scan, scan.Cars[car].Version)!).EntryName);
+
+            var files = TransferFiles.ForVersion(scan, scan.Tracks[track].Version)!
+                .Select(f => (Path: $"content/tracks/{track}/{f.EntryName}", Zip: f))
+                .Concat(TransferFiles.ForVersion(scan, scan.GameVersion)!.Select(f => (Path: "system/data/surfaces.ini", Zip: f)))
+                .ToList();
             using var bytes = new MemoryStream();
-            using (var content = new ZipContent(files)) await content.CopyToAsync(bytes);
+            using (var content = new ZipContent([.. files.Select(f => f.Zip with { EntryName = f.Path })]))
+                await content.CopyToAsync(bytes);
             bytes.Position = 0;
             using var zip = new ZipArchive(bytes);
 
-            Assert.Equal(installed.Count, zip.Entries.Count(e => e.FullName.StartsWith("content/cars/")));
-            foreach (var entry in zip.Entries.Where(e => !e.FullName.StartsWith("content/cars/")))
-            {
-                var expected = Path.Combine(source, entry.FullName);
-                Assert.True(File.Exists(expected), $"{Path.GetFileName(pack)}: unexpected {entry.FullName}");
-                using var read = entry.Open();
-                using var actual = new MemoryStream();
-                read.CopyTo(actual);
-                Assert.True(File.ReadAllBytes(expected).AsSpan().SequenceEqual(actual.ToArray()), $"{entry.FullName} differs");
-                compared++;
-            }
             var trackSource = Path.Combine(source, "content", "tracks", track);
             var wanted = new[] { layout == "" ? "models.ini" : $"models_{layout}.ini",
                     Path.Combine(layout, "data", "surfaces.ini"), Path.Combine(layout, "data", "drs_zones.ini") }
-                .Where(p => File.Exists(Path.Combine(trackSource, p)));
+                .Where(p => File.Exists(Path.Combine(trackSource, p)))
+                .Select(p => $"content/tracks/{track}/{p.Replace('\\', '/')}")
+                .Append("system/data/surfaces.ini");
+            // The version covers every layout; an event's files are those of its own.
             foreach (var path in wanted)
-                Assert.NotNull(zip.GetEntry($"content/tracks/{track}/{path.Replace('\\', '/')}"));
+            {
+                var entry = zip.GetEntry(path);
+                Assert.True(entry is not null, $"{Path.GetFileName(pack)}: missing {path}");
+                using var read = entry.Open();
+                using var actual = new MemoryStream();
+                read.CopyTo(actual);
+                Assert.True(File.ReadAllBytes(Path.Combine(source, path)).AsSpan().SequenceEqual(actual.ToArray()), $"{path} differs");
+                compared++;
+            }
             output.WriteLine($"{Path.GetFileName(pack)}: {track} [{layout}], {installed.Count} of {cars.Count} cars, {zip.Entries.Count} files.");
         }
         output.WriteLine($"{compared} track and system files identical.");

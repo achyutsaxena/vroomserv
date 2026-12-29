@@ -1,3 +1,4 @@
+using Vroomserv.Server.Events;
 using System.Diagnostics;
 
 namespace Vroomserv.Server.Racing;
@@ -37,6 +38,7 @@ public class AcServer(AppOptions options, ILogger<AcServer> log) : IAcServer
 
     public IAcProcess Start(string eventFolder, Action<string> output)
     {
+        FileTree.OpenResults(eventFolder);
         var start = new ProcessStartInfo(Path.GetFullPath(options.RaceServerFile!))
         {
             WorkingDirectory = eventFolder,

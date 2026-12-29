@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO.Compression;
+using System.Security.Cryptography;
 using Vroomserv.Helper.Core;
 using Vroomserv.Shared;
 using Xunit.Abstractions;
@@ -129,7 +130,8 @@ public sealed class ServiceTests : IAsyncLifetime
         Assert.False(_service.UseAcFolder(_folder.Data));
         Assert.True(_service.UseAcFolder(_folder.Ac));
         await Until(() => _server.Catalogue?.Cars.Count == 1, "the catalogue");
-        Assert.Null(_service.Message);
+        // Sending the race files shows its own message for a moment.
+        await Until(() => _service.Message is null, "the message to go");
     }
 
     [Fact]
@@ -147,19 +149,159 @@ public sealed class ServiceTests : IAsyncLifetime
         await Until(() => _service.State == ConnectionState.Connected, "the connection");
     }
 
+    private static List<string> Names(byte[] zip) =>
+        [.. new ZipArchive(new MemoryStream(zip)).Entries.Select(e => e.FullName).Order(StringComparer.Ordinal)];
+
     [Fact]
-    public async Task Sends_race_files_and_reports_refusals()
+    public async Task Sends_only_the_race_files_the_server_misses()
     {
+        _folder.Write("ac/content/tracks/ring/gp/data/drs_zones.ini", "drs");
+        _folder.Write("ac/content/tracks/ring/gp/ai/fast_lane.ai", "not a race file");
+        await _service.RescanAsync();
+        await PairAndSync();
+        await Until(() => _server.RaceFiles.Count == 3, "the race files");
+
+        var catalogue = _server.Catalogue!;
+        Assert.Equal(["data.acd"], Names(_server.RaceFiles[catalogue.Cars[0].Version]));
+        Assert.Equal(["gp/data/drs_zones.ini", "gp/data/surfaces.ini", "models_gp.ini"],
+            Names(_server.RaceFiles[catalogue.Tracks[0].Version]));
+        Assert.Equal(["surfaces.ini"], Names(_server.RaceFiles[catalogue.GameVersion]));
+
+        _folder.Car("second", "Second Car");
+        await _service.RescanAsync();
+        await Until(() => _server.RaceFiles.Count == 4, "the new car");
+        Assert.Equal(4, _server.RaceFilePuts.Count);
+        await Until(() => _service.Message is null, "the progress to go");
+    }
+
+    [Fact]
+    public async Task One_refused_race_file_does_not_stop_the_others_or_the_pictures()
+    {
+        var scan = new Scanner(_folder.Data, _folder.ContentManager).Scan(_folder.Ac);
+        _server.RefusedVersions[scan.Cars["mod_car"].Version] = true;
         await PairAndSync();
 
-        await _server.CallAsync(HelperProtocol.BuildRaceFiles, new RaceFilesRequest("race", "ring", "gp", ["mod_car"]));
-        var race = await _server.UploadAsync("race");
-        Assert.True(race.Complete);
-        using var zip = new ZipArchive(new MemoryStream(race.Kept!.ToArray()));
-        Assert.Equal(4, zip.Entries.Count);
+        Assert.Equal(3, _server.RaceFilePuts.Count);
+        Assert.Equal(2, _server.RaceFiles.Count);
+        await Until(() => _service.Message == "1 car or track could not be sent, so events cannot use it yet. See the log.",
+            "the message");
+        Assert.Contains("race files of mod_car", File.ReadAllText(Path.Combine(_folder.Data, "helper.log")));
+    }
 
-        await _server.CallAsync(HelperProtocol.BuildRaceFiles, new RaceFilesRequest("bad", "ring", "gp", [".."]));
-        Assert.Equal("That car is not on this PC.", (await _server.UploadAsync("bad")).Error);
+    private string CarData => Path.Combine(_folder.Ac, "content", "cars", "mod_car", "data.acd");
+
+    private Task FirstScan() => Until(() => _service.Scan is not null && _service.Scanning is null, "the first scan");
+
+    private int CataloguesSent => _server.Requests.Count(r => r == "PUT " + HelperProtocol.CataloguePath);
+
+    [Fact]
+    public async Task A_file_changed_after_the_scan_is_sent_in_its_new_version()
+    {
+        await FirstScan();
+        var old = _service.Scan!.Cars["mod_car"].Version;
+        File.WriteAllText(CarData, "updated after the scan");
+        var updated = ContentVersion.Of([("data.acd", SHA256.HashData(File.ReadAllBytes(CarData)))]);
+
+        await PairAndSync();
+        await Until(() => _server.RaceFiles.ContainsKey(updated), "the new version");
+        await Until(() => _service.Message is null, "the progress to go");
+
+        Assert.Equal(updated, _server.Catalogue!.Cars[0].Version);
+        Assert.DoesNotContain(old, _server.RaceFilePuts);
+        Assert.Equal(2, CataloguesSent);
+    }
+
+    [Fact]
+    public async Task A_server_that_always_refuses_causes_no_loop()
+    {
+        await FirstScan();
+        var scan = _service.Scan!;
+        foreach (var version in new[] { scan.Cars["mod_car"].Version, scan.Tracks["ring"].Version, scan.GameVersion })
+            _server.RefusedVersions[version] = true;
+
+        await PairAndSync();
+        const string said = "3 cars or tracks could not be sent, so events cannot use them yet. See the log.";
+        await Until(() => _service.Message == said, "the message");
+        await Task.Delay(1000);
+
+        Assert.Equal(1, CataloguesSent);
+        Assert.Equal(3, _server.RaceFilePuts.Count);
+        Assert.Equal(said, _service.Message);
+    }
+
+    [Fact]
+    public async Task A_change_the_scan_cannot_see_is_given_up_after_a_few_rescans()
+    {
+        await FirstScan();
+        // Same size and time, so the scan goes on taking the folder from its cache.
+        var time = File.GetLastWriteTimeUtc(CarData);
+        File.WriteAllText(CarData, "DATA OF MOD_CAR");
+        File.SetLastWriteTimeUtc(CarData, time);
+
+        await PairAndSync();
+        await Until(() => CataloguesSent == 4, "the rescans");
+        await Until(() => _service.Message?.StartsWith("1 car or track could not be sent") == true, "the message");
+        await Task.Delay(1000);
+
+        Assert.Equal(4, CataloguesSent);
+    }
+
+    [Fact]
+    public async Task Every_call_says_which_protocol_it_speaks()
+    {
+        _folder.Write("ac/server/acServer", "a made-up race server");
+        _server.RaceServerNeeded = "acServer";
+        await PairAndSync();
+        await _server.CallAsync(HelperProtocol.SendMods, new ModsRequest("mods", [new(ContentKind.Car, "mod_car")]));
+        await _server.UploadAsync("mods");
+        await _server.CallAsync(HelperProtocol.SendMods, new ModsRequest("bad", [new(ContentKind.Car, "..")]));
+        await _server.UploadAsync("bad");
+
+        foreach (var path in new[] { HelperProtocol.PairPath, HelperProtocol.HubPath, HelperProtocol.CataloguePath,
+                     HelperProtocol.RaceServerPath, HelperProtocol.RaceFilesPath, HelperProtocol.ThumbsPath,
+                     HelperProtocol.TransfersPath })
+            Assert.Contains(_server.Requests, r => r.Split(' ')[1].StartsWith(path));
+        Assert.Empty(_server.WithoutProtocol);
+        Assert.Equal("2", _server.HubProtocol);
+    }
+
+    [Fact]
+    public async Task A_mod_asked_for_in_another_version_is_refused()
+    {
+        await PairAndSync();
+        var version = _server.Catalogue!.Cars[0].Version;
+
+        await _server.CallAsync(HelperProtocol.SendMods, new ModsRequest("right", [new(ContentKind.Car, "mod_car", version)]));
+        Assert.True((await _server.UploadAsync("right")).Complete);
+
+        _folder.Write("ac/content/cars/mod_car/data.acd", "updated since the scan");
+        await _server.CallAsync(HelperProtocol.SendMods, new ModsRequest("changed", [new(ContentKind.Car, "mod_car", version)]));
+        Assert.Equal("Mod Car has changed on this PC.", (await _server.UploadAsync("changed")).Error);
+    }
+
+    [Fact]
+    public async Task A_server_that_wants_a_newer_helper_is_said_and_tried_again_slowly()
+    {
+        _server.RefuseProtocol = true;
+        var error = await Assert.ThrowsAsync<PairingRejectedException>(() => _service.PairAsync(_server.Url, FakeServer.Code));
+        Assert.Equal("This Vroom Helper is too old. Download the new one.", error.Message);
+
+        _server.RefuseProtocol = false;
+        await PairAndSync();
+        var port = new Uri(_server.Url).Port;
+        await _server.DisposeAsync();
+        _server = await FakeServer.StartAsync(port);
+        _server.RefuseProtocol = true;
+        await _service.DisposeAsync();
+        _service = new HelperService(_folder.Data, _folder.ContentManager) { MaxRetryDelay = TimeSpan.FromSeconds(20) };
+        _service.Start();
+        await Until(() => _service.State == ConnectionState.Waiting, "the refusal");
+        await Task.Delay(2500); // the first delays would have tried again twice by now
+
+        Assert.Single(_server.Requests);
+        Assert.Equal("This Vroom Helper is too old. Download the new one.", _service.Message);
+        Assert.False(_service.Unreachable);
+        Assert.NotNull(_service.Settings.GetToken());
     }
 
     [Fact]

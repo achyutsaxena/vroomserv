@@ -1,19 +1,16 @@
 import type { ReactNode } from 'react';
-import { errorMessage } from '../api/client.ts';
 import { startDownload } from '../lib/download.ts';
 import { useApp } from '../state/app.tsx';
 
-/** A plain link so the browser streams the file; Vroom Helper is checked first. */
-export function DownloadLink(props: { href: string; label: string; className?: string; children: ReactNode }) {
-  const { helper, notify } = useApp();
-
-  if (!helper.data?.connected) {
-    return (
-      <span className={`${props.className ?? ''} disabled`} role="link" aria-disabled="true" aria-label={props.label} title="Vroom Helper is off">
-        {props.children}
-      </span>
-    );
-  }
+/** A plain link so the browser streams the file. Nobody needs a Vroom Helper to download. */
+export function DownloadLink(props: {
+  href: string;
+  label: string;
+  className?: string;
+  onError?: () => void;
+  children: ReactNode;
+}) {
+  const { notify } = useApp();
   return (
     <a
       className={props.className}
@@ -23,9 +20,10 @@ export function DownloadLink(props: { href: string; label: string; className?: s
       onClick={(e) => {
         if (e.ctrlKey || e.metaKey || e.shiftKey) return;
         e.preventDefault();
-        startDownload(props.href, (message) => notify(message, true)).catch((error: unknown) =>
-          notify(errorMessage(error), true),
-        );
+        startDownload(props.href, (message) => {
+          notify(message, true);
+          props.onError?.();
+        });
       }}
     >
       {props.children}

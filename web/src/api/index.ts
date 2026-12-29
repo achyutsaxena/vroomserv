@@ -1,7 +1,7 @@
 import { request } from './client.ts';
 import type {
-  Activity, Catalogue, EventDetail, EventInput, EventSummary, HelperStatus, Me, RaceStatus,
-  SettingGroup, Skin, User,
+  Activity, Catalogue, DownloadPlan, EventDetail, EventInput, EventSummary, HelperStatus, Me, Person,
+  RaceStatus, SettingGroup, Skin, User,
 } from './types.ts';
 
 const id = (value: string | number) => encodeURIComponent(value);
@@ -22,7 +22,8 @@ export const api = {
   removeUser: (userId: number) => request<void>('DELETE', `/api/users/${id(userId)}`),
 
   catalogue: () => request<Catalogue>('GET', '/api/catalogue'),
-  skins: (carId: string) => request<Skin[]>('GET', `/api/catalogue/cars/${id(carId)}/skins`),
+  skins: (carId: string, version?: string | null) =>
+    request<Skin[]>('GET', `/api/catalogue/cars/${id(carId)}/skins${version ? `?version=${id(version)}` : ''}`),
 
   events: () => request<EventSummary[]>('GET', '/api/events'),
   event: (eventId: number) => request<EventDetail>('GET', `/api/events/${id(eventId)}`),
@@ -37,6 +38,8 @@ export const api = {
   getReady: (eventId: number) => request<void>('POST', `/api/events/${id(eventId)}/get-ready`),
   startEvent: (eventId: number, confirm: boolean) =>
     request<RaceStatus>('POST', `/api/events/${id(eventId)}/start`, { confirm }),
+  useNewVersions: (eventId: number) => request<EventDetail>('POST', `/api/events/${id(eventId)}/use-new-versions`),
+  downloadPlan: (eventId: number) => request<DownloadPlan>('GET', `/api/events/${id(eventId)}/downloads`),
   settingsSchema: () => request<SettingGroup[]>('GET', '/api/settings/schema'),
 
   race: () => request<RaceStatus>('GET', '/api/race'),
@@ -46,4 +49,7 @@ export const api = {
   helperStatus: () => request<HelperStatus>('GET', '/api/helper/status'),
   pairingCode: () => request<{ code: string; expiresAt: string }>('POST', '/api/helper/pairing-code'),
   disconnectHelper: () => request<void>('POST', '/api/helper/disconnect'),
+  disconnectUser: (userId: number) => request<void>('POST', `/api/helper/disconnect/${id(userId)}`),
+  people: () => request<Person[]>('GET', '/api/helper/people'),
+  raceServer: () => request<{ ready: boolean }>('GET', '/api/race-server'),
 };

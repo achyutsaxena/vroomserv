@@ -1,6 +1,8 @@
 using System.Drawing;
+using System.Security.Cryptography;
 using System.Text;
 using Vroomserv.Helper.Core;
+using Vroomserv.Shared;
 
 namespace Vroomserv.Helper.Tests;
 
@@ -136,6 +138,62 @@ public sealed class ScanTests : IDisposable
         Assert.Equal("Two, renamed", third.Cars["two"].Name);
         Assert.NotEqual(first.Cars["two"].ThumbHash, third.Cars["two"].ThumbHash);
         Assert.Equal(first.Cars["one"].ThumbHash, third.Cars["one"].ThumbHash);
+    }
+
+    [Fact]
+    public void Gives_each_car_and_track_the_version_of_its_race_files()
+    {
+        _folder.Car("one", "One");
+        _folder.Car("nodata", "No Data", data: false);
+        _folder.Track("ring", "gp");
+        var first = Scan();
+        static string Of(params (string Path, string Text)[] files) => ContentVersion.Of(
+            files.Select(f => (f.Path, SHA256.HashData(Encoding.UTF8.GetBytes(f.Text)))));
+
+        Assert.Equal(Of(("data.acd", "data of one")), first.Cars["one"].Version);
+        Assert.Equal(Of(), first.Cars["nodata"].Version);
+        Assert.Equal(Of(("models_gp.ini", "models of ring"), ("gp/data/surfaces.ini", "surfaces of ring")), first.Tracks["ring"].Version);
+        Assert.Equal(Of(("surfaces.ini", "system surfaces")), first.GameVersion);
+        Assert.Equal(first.GameVersion, first.ToCatalogue().GameVersion);
+
+        _folder.Picture("ac/content/cars/one/skins/01_red/preview.jpg", 500, 300);
+        _folder.Write("ac/content/tracks/ring/gp/ai/fast_lane.ai", "ai");
+        var skinned = Scan();
+        Assert.Equal(2, skinned.Rescanned);
+        Assert.Equal(first.Cars["one"].Version, skinned.Cars["one"].Version);
+        Assert.Equal(first.Tracks["ring"].Version, skinned.Tracks["ring"].Version);
+
+        _folder.Write("ac/content/cars/one/data.acd", "new physics");
+        _folder.Write("ac/content/tracks/ring/gp/data/surfaces.ini", "new surfaces");
+        _folder.Write("ac/system/data/surfaces.ini", "new system surfaces");
+        var changed = Scan();
+        Assert.NotEqual(first.Cars["one"].Version, changed.Cars["one"].Version);
+        Assert.NotEqual(first.Tracks["ring"].Version, changed.Tracks["ring"].Version);
+        Assert.NotEqual(first.GameVersion, changed.GameVersion);
+
+        // Kept in the cache, and each layout counts.
+        Assert.Equal(changed.Cars["one"].Version, Scan().Cars["one"].Version);
+        _folder.Track("ring", "short");
+        Assert.NotEqual(changed.Tracks["ring"].Version, Scan().Tracks["ring"].Version);
+        File.Delete(Path.Combine(_folder.Ac, "system", "data", "surfaces.ini"));
+        Assert.Equal("", Scan().GameVersion);
+    }
+
+    [Fact]
+    public void A_race_file_that_cannot_be_read_is_tried_again_next_time()
+    {
+        _folder.Car("one", "One");
+        _folder.Car("two", "Two");
+        using (new FileStream(Path.Combine(_folder.Ac, "content", "cars", "one", "data.acd"), FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            var scan = Scan();
+            Assert.Equal("", scan.Cars["one"].Version);
+            Assert.Equal("One", scan.Cars["one"].Name);
+            Assert.NotEqual("", scan.Cars["two"].Version);
+        }
+        var again = Scan();
+        Assert.Equal(1, again.Rescanned);
+        Assert.NotEqual("", again.Cars["one"].Version);
     }
 
     [Fact]

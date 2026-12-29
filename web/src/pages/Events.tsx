@@ -4,15 +4,50 @@ import { errorMessage } from '../api/client.ts';
 import { api } from '../api/index.ts';
 import type { EventSummary } from '../api/types.ts';
 import { Confirm } from '../components/Dialog.tsx';
+import { DownloadLink } from '../components/DownloadLink.tsx';
 import { Menu, type MenuItem } from '../components/Menu.tsx';
 import { Empty, LoadError, Loading, Picture } from '../components/ui.tsx';
 import { useGetReady } from '../components/useGetReady.ts';
 import { useRaceActions } from '../components/useRaceActions.tsx';
+import { modUrl } from '../lib/download.ts';
 import { layoutPart, plural } from '../lib/format.ts';
+import { outdatedText } from '../lib/library.ts';
 import { useApp } from '../state/app.tsx';
 
 const filters = ['All', 'Ready', 'Drafts', 'Mine'] as const;
 type Filter = (typeof filters)[number];
+
+/** What has changed or is still missing since the event was saved. */
+function Notices({ event, onUseNew }: { event: EventSummary; onUseNew: () => void }) {
+  const { people } = useApp();
+  if (!event.waitingForFiles && !event.outdated.length && !event.different.length) return null;
+  return (
+    <div className="callouts">
+      {event.waitingForFiles && <p className="callout">Race files are still arriving.</p>}
+      {event.outdated.length > 0 && (
+        <p className="callout">
+          {outdatedText(event.outdated, people.data ?? [])}
+          {event.canEdit && !event.running && event.state !== 'preparing' && event.outdated.some((o) => o.hasNew) && (
+            <>
+              {' '}
+              <button type="button" className="link tan" onClick={onUseNew}>
+                Use the new version
+              </button>
+            </>
+          )}
+        </p>
+      )}
+      {event.different.map((mod) => (
+        <p className="callout" key={`${mod.kind}-${mod.id}`}>
+          You have a different version of the {mod.name}.{' '}
+          <DownloadLink className="tan" href={modUrl(mod.kind, mod.id, mod.version)} label={`Download the right ${mod.name}`}>
+            Download the right one
+          </DownloadLink>
+        </p>
+      ))}
+    </div>
+  );
+}
 
 export function Events() {
   const { events, me, notify } = useApp();
@@ -38,6 +73,15 @@ export function Events() {
       await api.duplicateEvent(event.id);
       await events.reload();
       notify(`Made a copy of ${event.name}.`);
+    } catch (error) {
+      notify(errorMessage(error), true);
+    }
+  }
+
+  async function useNewVersions(event: EventSummary) {
+    try {
+      await api.useNewVersions(event.id);
+      await events.reload();
     } catch (error) {
       notify(errorMessage(error), true);
     }
@@ -79,7 +123,7 @@ export function Events() {
       );
     }
     // Getting ready happens by itself, so there is nothing to press.
-    if (e.state === 'preparing' || e.waitingForHelper) return null;
+    if (e.state === 'preparing' || e.waitingForFiles) return null;
     return (
       <button
         type="button"
@@ -96,7 +140,6 @@ export function Events() {
     if (e.running) return { text: 'Running', tone: 'Running' };
     if (e.state === 'ready') return { text: 'Ready', tone: 'Ready' };
     if (e.state === 'preparing') return { text: 'Getting ready', tone: 'Preparing' };
-    if (e.waitingForHelper) return { text: 'Waiting for Vroom Helper', tone: 'Preparing' };
     return { text: 'Draft', tone: 'Draft' };
   }
 
@@ -142,6 +185,7 @@ export function Events() {
                 </span>
                 {e.problem && <p className="problem note">{e.problem}</p>}
                 {e.note && <p className="tan note">{e.note}</p>}
+                <Notices event={e} onUseNew={() => void useNewVersions(e)} />
                 <div className="foot">
                   <span className="dim by">{e.imported ? 'Imported' : e.ownerName ? `By ${e.ownerName}` : ''}</span>
                   <span className="dim phone-state">{status(e).text}</span>

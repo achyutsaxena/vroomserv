@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
 using Vroomserv.Server.Events;
 using Vroomserv.Shared;
 
@@ -32,9 +34,46 @@ public static class Samples
     public static IEnumerable<IniFile> ServerConfigs(string set = MadeUp) => Directory.GetDirectories(PacksOf(set))
         .Select(d => IniFile.Parse(File.ReadAllText(Path.Combine(d, "cfg", "server_cfg.ini"))));
 
+    /// <summary>The race files behind every version handed out, so a fake helper can send them.</summary>
+    public static ConcurrentDictionary<string, Dictionary<string, byte[]>> Files { get; } = new();
+
+    public static string Version(params (string Path, byte[] Bytes)[] files)
+    {
+        var version = ContentVersion.Of(files.Select(f => (f.Path, SHA256.HashData(f.Bytes))));
+        Files[version] = files.ToDictionary(f => f.Path, f => f.Bytes);
+        return version;
+    }
+
     public static CarInfo Car(string id, bool original = false, string? problem = null, params string[] skins) =>
         new(id, id.Replace('_', ' '), null, original, problem, 1000, null,
-            skins.Select(s => new SkinInfo(s, s, null)).ToList());
+            skins.Select(s => new SkinInfo(s, s, null)).ToList(),
+            problem is null ? Version(("data.acd", System.Text.Encoding.UTF8.GetBytes(id))) : "");
+
+    /// <summary>A car whose data is <paramref name="data"/>, so another version than the usual one.</summary>
+    public static CarInfo Changed(string id, string data, params string[] skins) =>
+        Car(id, skins: skins) with { Version = Version(("data.acd", System.Text.Encoding.UTF8.GetBytes(data))) };
+
+    /// <summary>A track with its race files from the samples, or made up ones when the samples lack it.</summary>
+    public static TrackInfo Track(string id, IEnumerable<string> layouts, string set = MadeUp, bool original = false,
+        string? name = null)
+    {
+        var list = layouts.ToList();
+        var folder = Path.Combine(Folder(set), "source", "content", "tracks", id);
+        var files = Directory.Exists(folder)
+            ? Directory.EnumerateFiles(folder, "*.ini", SearchOption.AllDirectories)
+                .Select(f => (Path.GetRelativePath(folder, f).Replace('\\', '/'), File.ReadAllBytes(f))).ToArray()
+            : list.Select(l => ((l == "" ? "" : l + "/") + "data/surfaces.ini",
+                System.Text.Encoding.UTF8.GetBytes(id))).ToArray();
+        return new TrackInfo(id, name ?? id, original, 5000,
+            list.Select(l => new LayoutInfo(l, l, 40, "4.088 m", null, null)).ToList(), Version(files));
+    }
+
+    public static string GameVersion(string set = MadeUp) => Version(("surfaces.ini",
+        File.ReadAllBytes(Path.Combine(Folder(set), "source", "system", "data", "surfaces.ini"))));
+
+    /// <summary>A library of just these.</summary>
+    public static CatalogueUpload Library(CarInfo[] cars, params TrackInfo[] tracks) =>
+        new(cars, tracks, GameVersion());
 
     /// <summary>Everything the sample events use, plus a few made-up cars and tracks.</summary>
     public static CatalogueUpload Catalogue(string set = MadeUp)
@@ -49,12 +88,10 @@ public static class Samples
         var tracks = ServerConfigs(set)
             .Select(c => (Id: c["SERVER"].Get("TRACK")!.Split('/')[^1], Layout: c["SERVER"].Get("CONFIG_TRACK")!))
             .Distinct().GroupBy(t => t.Id)
-            .Select(g => new TrackInfo(g.Key, g.Key, false, 5000,
-                g.Select(t => new LayoutInfo(t.Layout, t.Layout, 40, "4.088 m", null, null)).ToList()))
+            .Select(g => Track(g.Key, g.Select(t => t.Layout), set))
             .ToList();
-        tracks.Add(new TrackInfo("track_original", "Original track", true, 5000,
-            [new LayoutInfo("", "Main", null, "5901", null, null)]));
+        tracks.Add(Track("track_original", [""], original: true, name: "Original track"));
         tracks.Add(new TrackInfo("track_without_layouts", "Unraceable", false, 1, []));
-        return new CatalogueUpload(cars, tracks);
+        return new CatalogueUpload(cars, tracks, GameVersion(set));
     }
 }

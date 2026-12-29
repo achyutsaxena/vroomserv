@@ -13,6 +13,8 @@ internal sealed class MainWindow : Form
 
     private readonly Label _state = Label(Theme.Cream, 13, FontStyle.Bold);
     private readonly Label _message = Label(Theme.Tan);
+    private readonly Label _sharing = Label(Theme.Muted, text: "Connecting shares every car and track mod in this game " +
+        "folder with everyone on the server. Content sold with the game or its DLC cannot be downloaded.");
 
     private readonly TableLayoutPanel _pairing;
     private readonly TextBox _server = Input();
@@ -72,7 +74,7 @@ internal sealed class MainWindow : Form
         using (var stream = typeof(MainWindow).Assembly.GetManifestResourceStream("app.ico")!) Icon = new Icon(stream);
 
         _pairing = Section("Pair with the server",
-            Label(Theme.Muted, text: "Get a code from the Admin page of the web app."),
+            Label(Theme.Muted, text: "Get a code from the My Vroom Helper page of the web app."),
             Label(Theme.Text, text: "Server address"), _server,
             Label(Theme.Text, text: "Pairing code"), _code,
             _pair, _pairError);
@@ -142,7 +144,7 @@ internal sealed class MainWindow : Form
         };
         body.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
         body.Controls.AddRange([
-            _state, _message, _here, _pairing, _run,
+            _state, _message, _here, _sharing, _pairing, _run,
             Section("Server", _serverValue),
             Section("Assetto Corsa folder", _folder, change),
             Section("On this PC", counts, _scan),
@@ -235,17 +237,19 @@ internal sealed class MainWindow : Form
         try { await _local.PairAsync(_service); }
         catch (Exception e) when (e is PairingRejectedException or HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
         {
-            _pairHereError = "This PC could not be paired. Get a code from the Admin page of the web app.";
+            _pairHereError = "This PC could not be paired. Get a code from the My Vroom Helper page of the web app.";
         }
         finally { _pairingHere = false; }
     }
 
-    private void ShowServer(bool paired)
+    /// <returns>True while running the server on this PC is offered.</returns>
+    private bool ShowServer(bool paired)
     {
         var state = _local.State;
         var here = _local.IsHere(_service.Settings.ServerUrl);
         var form = state == ServerState.Stopped || (state == ServerState.Failed && !_local.HasData);
-        _run.Visible = form && (!paired || here || _service.Unreachable || state == ServerState.Failed);
+        var offered = form && (!paired || here || _service.Unreachable || state == ServerState.Failed);
+        _run.Visible = offered;
         _here.Visible = !form;
         _account.Visible = !_local.HasData;
         if (form && state == ServerState.Failed) Set(_runError, _local.Problem);
@@ -260,12 +264,13 @@ internal sealed class MainWindow : Form
         _stop.Visible = state != ServerState.Failed;
         var noGame = running && !paired && !AcFolder.IsValid(_service.Settings.AcFolder);
         Set(_noGame, noGame
-            ? "Assetto Corsa was not found on this PC. Choose its folder below, or pair the PC that has it with a code from the Admin page."
+            ? "Assetto Corsa was not found on this PC. Choose its folder below, or pair the PC that has it with a code from the My Vroom Helper page."
             : null);
 
         if (!running) _addressesRead = 0;
         else if (Environment.TickCount64 - _addressesRead > 5000) ShowAddresses();
         if (running && !paired && !_pairingHere) _ = PairHereAsync();
+        return offered;
     }
 
     private void ShowAddresses()
@@ -357,8 +362,10 @@ internal sealed class MainWindow : Form
         Set(_message, waitingForHere ? null : _service.Message);
 
         var paired = state != ConnectionState.NotPaired;
-        ShowServer(paired);
-        _pairing.Visible = !paired && !_pairingHere && _local.State != ServerState.Starting;
+        var offered = ShowServer(paired);
+        var pairing = !paired && !_pairingHere && _local.State != ServerState.Starting;
+        _pairing.Visible = pairing;
+        _sharing.Visible = pairing || offered; // once, above whichever of the two is shown
         _serverValue.Parent!.Visible = paired;
         _disconnect.Visible = paired;
 

@@ -1,6 +1,9 @@
 using Microsoft.AspNetCore.Server.Kestrel.Core.Features;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Net.Http.Headers;
+using Vroomserv.Server.Accounts;
 using Vroomserv.Server.Catalogue;
+using Vroomserv.Server.Data;
 using Vroomserv.Server.Events;
 using Vroomserv.Server.HelperLink;
 using Vroomserv.Server.Web;
@@ -15,42 +18,56 @@ public static class DownloadEndpoints
 
     public static void MapDownloads(this IEndpointRouteBuilder app)
     {
+        app.MapGet("/api/events/{id:int}/downloads", async (int id, HttpContext c, EventService events,
+            CatalogueStore store, HelperConnection helper, IDbContextFactory<AppDb> dbs) =>
+            await PlanAsync(await events.FindAsync(id), c, store, helper, dbs)).RequireAuthorization();
+
         var api = app.MapGroup("/api/downloads").RequireAuthorization();
 
-        api.MapGet("/cars/{id}", (string id, CatalogueStore store, HttpContext c, HelperConnection helper, Transfers transfers) =>
-        {
-            var car = store.Data.Car(id) ?? throw ApiException.NotFound("That car is not in the catalogue.");
-            if (car.Original) throw Original();
-            return SendAsync(c, helper, transfers, car.Id, [new ModItem(ContentKind.Car, car.Id)]);
-        });
+        api.MapGet("/cars/{id}", (string id, string? version, CatalogueStore store, HttpContext c,
+                HelperConnection helper, Transfers transfers) =>
+            ModAsync(ContentKind.Car, id, version, store, c, helper, transfers));
+        api.MapGet("/tracks/{id}", (string id, string? version, CatalogueStore store, HttpContext c,
+                HelperConnection helper, Transfers transfers) =>
+            ModAsync(ContentKind.Track, id, version, store, c, helper, transfers));
 
-        api.MapGet("/tracks/{id}", (string id, CatalogueStore store, HttpContext c, HelperConnection helper, Transfers transfers) =>
-        {
-            var track = store.Data.Track(id) ?? throw ApiException.NotFound("That track is not in the catalogue.");
-            if (track.Original) throw Original();
-            return SendAsync(c, helper, transfers, track.Id, [new ModItem(ContentKind.Track, track.Id)]);
-        });
-
-        api.MapGet("/events/{id:int}", async (int id, CatalogueStore store, EventService events, HttpContext c,
-            HelperConnection helper, Transfers transfers) =>
+        api.MapGet("/events/{id:int}", async (int id, int? from, CatalogueStore store, EventService events, HttpContext c,
+            HelperConnection helper, Transfers transfers, IDbContextFactory<AppDb> dbs) =>
         {
             var row = await events.FindAsync(id);
-            var input = EventService.Input(row);
-            var data = store.Data;
-            var missing = ApiException.NotFound("Some of this event's content is not in the catalogue.");
-
-            var items = new List<ModItem>();
-            var track = data.Track(input.TrackId) ?? throw missing;
-            if (!track.Original) items.Add(new ModItem(ContentKind.Track, track.Id));
-            foreach (var pick in input.Cars)
-            {
-                var car = data.Car(pick.CarId) ?? throw missing;
-                if (!car.Original) items.Add(new ModItem(ContentKind.Car, car.Id));
-            }
-            if (items.Count == 0) throw Original();
-            await SendAsync(c, helper, transfers, row.Name, items);
+            var plan = await PlanAsync(row, c, store, helper, dbs);
+            if (plan.Parts.Count == 0 && plan.Missing.Count > 0) throw Gone();
+            if (plan.Parts.Count == 0 && plan.Original.Count > 0 && plan.Have.Count == 0) throw Original();
+            var part = plan.Parts.FirstOrDefault(p => p.UserId == from)
+                ?? throw ApiException.Conflict("What there is to download has changed. Look again.", "planChanged");
+            await SendAsync(c, helper, transfers, part.UserId, row.Name,
+                part.Items.Select(i => Item(i.Kind, i.Id, i.Version)).ToList());
         });
     }
+
+    private static async Task<DownloadPlan> PlanAsync(EventRow row, HttpContext context, CatalogueStore store,
+        HelperConnection helper, IDbContextFactory<AppDb> dbs)
+    {
+        await using var db = await dbs.CreateDbContextAsync();
+        var names = await db.Users.ToDictionaryAsync(u => u.Id, u => u.Username);
+        return DownloadPlan.For(EventService.Input(row), row.OwnerId, context.SignedInUser()!.Id, store.Data,
+            names, helper.IsConnected);
+    }
+
+    private static Task ModAsync(ContentKind kind, string id, string? version, CatalogueStore store,
+        HttpContext context, HelperConnection helper, Transfers transfers)
+    {
+        var entry = store.Data.Find(kind, id, version) ?? throw Gone();
+        if (entry.Original) throw Original();
+        var owner = entry.Owners.FirstOrDefault(helper.IsConnected);
+        if (owner == 0) throw ApiException.HelperOff();
+        return SendAsync(context, helper, transfers, owner, entry.Id, [Item(kind, entry.Id, entry.Version)]);
+    }
+
+    private static ModItem Item(ContentKind kind, string id, string version) =>
+        new(kind, id, version == "" ? null : version);
+
+    private static ApiException Gone() => ApiException.NotFound("Nobody shares that version.");
 
     private static ApiException Original() =>
         ApiException.Forbidden("This comes with the game or its DLC. You need to own it.", "original");
@@ -63,12 +80,12 @@ public static class DownloadEndpoints
     }
 
     private static async Task SendAsync(HttpContext context, HelperConnection helper, Transfers transfers,
-        string name, IReadOnlyList<ModItem> items)
+        int owner, string name, IReadOnlyList<ModItem> items)
     {
-        if (!helper.Connected) throw ApiException.HelperOff();
+        if (!helper.IsConnected(owner)) throw ApiException.HelperOff();
         var response = context.Response;
 
-        var transfer = transfers.Create(async (body, cancel) =>
+        var transfer = transfers.Create(owner, async (body, cancel) =>
         {
             var rate = context.Features.Get<IHttpMinResponseDataRateFeature>();
             if (rate is not null) rate.MinDataRate = null;
@@ -89,14 +106,14 @@ public static class DownloadEndpoints
         using var gone = context.RequestAborted.Register(() => transfer.Cancel("The download was stopped."));
         try
         {
-            await helper.SendAsync(HelperProtocol.SendMods, new ModsRequest(transfer.Id, items));
+            await helper.SendAsync(owner, HelperProtocol.SendMods, new ModsRequest(transfer.Id, items));
             await transfer.Arrived.WaitAsync(HelperWait, context.RequestAborted);
             await transfer.Done.WaitAsync(context.RequestAborted);
         }
         catch (Exception e)
         {
             transfer.Cancel("The download was stopped.");
-            await helper.CancelAsync(transfer.Id);
+            await helper.CancelAsync(owner, transfer.Id);
             // The upload request may still be writing to this response; wait for it before letting go.
             await transfer.StopAsync();
             if (response.HasStarted || context.RequestAborted.IsCancellationRequested)

@@ -3,7 +3,9 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Vroomserv.Server.Activity;
+using Vroomserv.Server.Catalogue;
 using Vroomserv.Server.Data;
+using Vroomserv.Server.HelperLink;
 using Vroomserv.Server.Web;
 
 namespace Vroomserv.Server.Accounts;
@@ -15,7 +17,9 @@ public record Me(int Id, string Username, Role Role, bool MustChangePassword)
 {
     public static Me Of(User u) => new(u.Id, u.Username, u.Role, u.MustChangePassword);
 }
-public record UserView(int Id, string Username, Role Role, bool Online, DateTime? LastSeen, bool TemporaryPasswordPending);
+public record Sharing(bool Connected, int CarCount, int TrackCount);
+public record UserView(int Id, string Username, Role Role, bool Online, DateTime? LastSeen, bool TemporaryPasswordPending,
+    Sharing? Sharing);
 
 public static class AccountEndpoints
 {
@@ -97,17 +101,22 @@ public static class AccountEndpoints
         return Me.Of(user);
     }
 
-    private static async Task<List<UserView>> List(IDbContextFactory<AppDb> dbs, Connections connections)
+    private static async Task<List<UserView>> List(IDbContextFactory<AppDb> dbs, Connections connections,
+        HelperConnection helper, CatalogueStore catalogue)
     {
         await using var db = await dbs.CreateDbContextAsync();
         var users = await db.Users.OrderBy(u => u.Username).ToListAsync();
-        return users.Select(u => View(u, connections)).ToList();
+        var paired = (await db.HelperPairings.Select(p => p.UserId).ToListAsync()).ToHashSet();
+        var libraries = catalogue.Data.Libraries;
+        return users.Select(u => View(u, connections, !paired.Contains(u.Id) ? null : new Sharing(
+            helper.IsConnected(u.Id), libraries.GetValueOrDefault(u.Id)?.Cars.Count ?? 0,
+            libraries.GetValueOrDefault(u.Id)?.Tracks.Count ?? 0))).ToList();
     }
 
-    private static UserView View(User u, Connections connections) => new(u.Id, u.Username, u.Role,
+    private static UserView View(User u, Connections connections, Sharing? sharing = null) => new(u.Id, u.Username, u.Role,
         connections.IsOnline(u.Id) || DateTime.UtcNow - u.LastSeen < TimeSpan.FromMinutes(2),
         u.LastSeen is { } seen ? DateTime.SpecifyKind(seen, DateTimeKind.Utc) : null,
-        u.MustChangePassword);
+        u.MustChangePassword, sharing);
 
     private static async Task<IResult> Create(NewUserRequest request, HttpContext context,
         IDbContextFactory<AppDb> dbs, PasswordHasher<User> hasher, Connections connections, ActivityLog activity)
@@ -146,7 +155,7 @@ public static class AccountEndpoints
     }
 
     private static async Task<IResult> Delete(int id, HttpContext context, IDbContextFactory<AppDb> dbs,
-        Connections connections, ActivityLog activity, Notifier notifier)
+        Connections connections, ActivityLog activity, HelperConnection helper)
     {
         await using var db = await dbs.CreateDbContextAsync();
         var user = await db.Users.FirstOrDefaultAsync(u => u.Id == id)
@@ -155,8 +164,8 @@ public static class AccountEndpoints
         db.Users.Remove(user);
         await db.SaveChangesAsync();
         connections.Drop(id);
+        await helper.RevokeAsync(id);   // also tells browsers that events and the catalogue changed
         await activity.AddAsync($"{context.SignedInUser()!.Username} removed the account {user.Username}.");
-        await notifier.EventsChanged();
         return Results.NoContent();
     }
 

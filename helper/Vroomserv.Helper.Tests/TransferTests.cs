@@ -49,34 +49,38 @@ public sealed class TransferTests : IDisposable
         var scan = Scan();
         Assert.Throws<TransferRefusedException>(() => TransferFiles.ForMods(scan, new("t", [new(ContentKind.Car, id)])));
         Assert.Throws<TransferRefusedException>(() => TransferFiles.ForMods(scan, new("t", [new(ContentKind.Track, id)])));
-        Assert.Throws<TransferRefusedException>(() => TransferFiles.ForRace(scan, new("t", "ring", "full course", [id])));
-        Assert.Throws<TransferRefusedException>(() => TransferFiles.ForRace(scan, new("t", id, "full course", [])));
-        if (id != "") Assert.Throws<TransferRefusedException>(() => TransferFiles.ForRace(scan, new("t", "ring", id, [])));
     }
 
     [Fact]
-    public async Task Builds_race_files_at_their_game_paths()
+    public async Task Builds_the_race_files_of_a_version_at_their_paths_in_the_folder()
     {
-        var files = TransferFiles.ForRace(Scan(), new("t", "RING", "Full Course", ["mod_car", "tatuusfa1", "mod_car"]));
-        using var zip = await Zip(files);
+        _folder.Write("ac/content/tracks/ring/models.ini", "plain");
+        _folder.Write("ac/content/tracks/ring/data/surfaces.ini", "root");
+        _folder.Write("ac/content/tracks/ring/other/data/surfaces.ini", "not a layout");
+        _folder.Write("ac/content/tracks/ring/models_.ini", "no layout name");
+        var scan = Scan();
+
+        using var zip = await Zip(TransferFiles.ForVersion(scan, scan.Tracks["ring"].Version)!);
 
         Assert.Equal(
         [
-            "content/cars/mod_car/data.acd",
-            "content/cars/tatuusfa1/data.acd",
-            "content/tracks/ring/full course/data/drs_zones.ini",
-            "content/tracks/ring/full course/data/surfaces.ini",
-            "content/tracks/ring/models_full course.ini",
-            "system/data/surfaces.ini",
+            "data/surfaces.ini",
+            "full course/data/drs_zones.ini",
+            "full course/data/surfaces.ini",
+            "models.ini",
+            "models_full course.ini",
         ], Names(zip));
+        Assert.Empty(TransferFiles.ForVersion(scan, scan.Cars["nodata"].Version)!);
+        Assert.Null(TransferFiles.ForVersion(scan, "0000"));
+        Assert.Null(TransferFiles.ForVersion(scan, ""));
     }
 
     [Fact]
-    public void Refuses_a_car_without_data()
+    public void Refuses_a_version_the_scan_does_not_have()
     {
         var error = Assert.Throws<TransferRefusedException>(() =>
-            TransferFiles.ForRace(Scan(), new("t", "ring", "full course", ["nodata"])));
-        Assert.Equal("No Data has no data.acd file.", error.Message);
+            TransferFiles.ForMods(Scan(), new("t", [new(ContentKind.Track, "ring", "0000")])));
+        Assert.Equal("Test Ring - full course has changed on this PC.", error.Message);
     }
 
     [Fact]

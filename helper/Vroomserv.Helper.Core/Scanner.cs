@@ -15,19 +15,21 @@ public sealed class ScanResult
     public required IReadOnlyDictionary<string, CarInfo> Cars { get; init; }
     public required IReadOnlyDictionary<string, TrackInfo> Tracks { get; init; }
     public required IReadOnlyDictionary<string, ThumbSource> Thumbs { get; init; }
+    /// <summary>Version of the game's own surfaces.ini, empty when it is not there.</summary>
+    public string GameVersion { get; init; } = "";
     /// <summary>Folders that had to be read again because they changed.</summary>
     public int Rescanned { get; init; }
 
     public CatalogueUpload ToCatalogue() => new(
         [.. Cars.Values.OrderBy(c => c.Id, StringComparer.OrdinalIgnoreCase)],
-        [.. Tracks.Values.OrderBy(t => t.Id, StringComparer.OrdinalIgnoreCase)]);
+        [.. Tracks.Values.OrderBy(t => t.Id, StringComparer.OrdinalIgnoreCase)], GameVersion);
 }
 
 [SupportedOSPlatform("windows")]
 public sealed class Scanner(string dataFolder, string contentManagerFolder, Log? log = null)
 {
     // Raise when the way folders are read changes, so old caches are thrown away.
-    private const int CacheVersion = 1;
+    private const int CacheVersion = 2;
     private const int Parallelism = 4; // the game may be on a hard disk
 
     /// <param name="ListedAsOriginal">The folder's own dlc_ui file says it is original.</param>
@@ -74,7 +76,11 @@ public sealed class Scanner(string dataFolder, string contentManagerFolder, Log?
         var thumbs = next.Cars.Values.SelectMany(c => c.Thumbs).Concat(next.Tracks.Values.SelectMany(t => t.Thumbs))
             .DistinctBy(t => t.Hash).ToDictionary(t => t.Hash);
 
-        return new ScanResult { AcFolder = acFolder, Cars = cars, Tracks = tracks, Thumbs = thumbs, Rescanned = rescanned };
+        return new ScanResult
+        {
+            AcFolder = acFolder, Cars = cars, Tracks = tracks, Thumbs = thumbs, Rescanned = rescanned,
+            GameVersion = GameVersion(acFolder),
+        };
     }
 
     private static List<DirectoryInfo> Folders(string parent) => new DirectoryInfo(parent)
@@ -98,6 +104,27 @@ public sealed class Scanner(string dataFolder, string contentManagerFolder, Log?
         {
             log?.Write($"Could not read {folder.Name}: {e.Message}");
             return failed();
+        }
+    }
+
+    private string GameVersion(string acFolder)
+    {
+        try { return RaceFiles.GameFile(acFolder) is { } file ? RaceFiles.GameVersion(file) : ""; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            log?.Write($"Could not read the game's surfaces.ini: {e.Message}");
+            return "";
+        }
+    }
+
+    /// <summary>Null when a race file cannot be read, so the folder is read again next time.</summary>
+    private string? VersionOf(string id, List<ContentFile> raceFiles)
+    {
+        try { return RaceFiles.Version(raceFiles); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            log?.Write($"Could not read the race files of {id}: {e.Message}");
+            return null;
         }
     }
 
@@ -171,9 +198,10 @@ public sealed class Scanner(string dataFolder, string contentManagerFolder, Log?
                 ? "This car's data is not packed into data.acd, so it cannot be used in an event."
                 : "This car has no data.acd file, so it cannot be used in an event.";
 
+        var version = VersionOf(id, RaceFiles.OfCar(list));
         var info = new CarInfo(id, ui.GetValueOrDefault("name") ?? id, ui.GetValueOrDefault("brand"), false, problem,
-            list.Sum(f => f.Size), carThumb, skins);
-        return new CachedCar(signature, info,
+            list.Sum(f => f.Size), carThumb, skins, version ?? "");
+        return new CachedCar(version is null ? "" : signature, info,
             DlcFileMatches(files, "ui/dlc_ui_car.json", ui.GetValueOrDefault("name")), thumbs);
     }
 
@@ -216,8 +244,9 @@ public sealed class Scanner(string dataFolder, string contentManagerFolder, Log?
                 Thumb($"{folder}/outline.png", Thumbnails.OutlineSize, true)));
         }
 
-        var info = new TrackInfo(id, TrackName(id, layouts), false, list.Sum(f => f.Size), layouts);
-        return new CachedTrack(signature, info, original, thumbs);
+        var version = VersionOf(id, RaceFiles.OfTrack(list, layouts));
+        var info = new TrackInfo(id, TrackName(id, layouts), false, list.Sum(f => f.Size), layouts, version ?? "");
+        return new CachedTrack(version is null ? "" : signature, info, original, thumbs);
 
         string? Thumb(string path, int width, bool outline)
         {

@@ -1,5 +1,6 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { errorMessage } from '../api/client.ts';
+import { coalesce } from '../lib/coalesce.ts';
 
 export interface Resource<T> {
   data?: T;
@@ -11,7 +12,10 @@ export interface Resource<T> {
   set: (data: T) => void;
 }
 
-/** One server value. Reloading keeps the old data on screen, and late replies never overwrite newer ones. */
+/**
+ * One server value. Reloading keeps the old data on screen, reloads asked for in quick succession do
+ * not pile up, and late replies never overwrite newer ones.
+ */
 export function useResource<T>(fetcher: () => Promise<T>): Resource<T> {
   const [state, setState] = useState<{ data?: T; error?: string; loading: boolean; receivedAt: number }>({
     loading: true,
@@ -24,15 +28,19 @@ export function useResource<T>(fetcher: () => Promise<T>): Resource<T> {
     setState({ data, loading: false, receivedAt: Date.now() });
   }, []);
 
-  const reload = useCallback(async () => {
-    const mine = ++latest.current;
-    try {
-      const data = await fetcher();
-      if (mine === latest.current) setState({ data, loading: false, receivedAt: Date.now() });
-    } catch (error) {
-      if (mine === latest.current) setState((s) => ({ ...s, error: errorMessage(error), loading: false }));
-    }
-  }, [fetcher]);
+  const reload = useMemo(
+    () =>
+      coalesce(async () => {
+        const mine = ++latest.current;
+        try {
+          const data = await fetcher();
+          if (mine === latest.current) setState({ data, loading: false, receivedAt: Date.now() });
+        } catch (error) {
+          if (mine === latest.current) setState((s) => ({ ...s, error: errorMessage(error), loading: false }));
+        }
+      }),
+    [fetcher],
+  );
 
   return { ...state, reload, set };
 }
