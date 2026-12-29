@@ -32,6 +32,8 @@ public static class EventEndpoints
             await events.PrepareAsync(id, Who(c));
             return Results.Accepted();
         });
+        api.MapPost("/{id:int}/use-new-versions", (int id, HttpContext c, EventService events) =>
+            events.UseNewVersionsAsync(id, Who(c)));
         api.MapPost("/{id:int}/start", async (int id, ConfirmRequest body, HttpContext c, RaceManager race) =>
         {
             await race.StartAsync(id, body.Confirm, Who(c));

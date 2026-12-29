@@ -124,18 +124,19 @@ public class DownloadAndHelperTests
         foreach (var url in new[] { "/api/downloads/cars/car_original", "/api/downloads/tracks/track_original" })
             Assert.Equal("original", (string)(await app.Admin.Get(url, HttpStatusCode.Forbidden))!["code"]!);
 
-        var allOriginal = TestApp.Input("Originals", "track_original", "", ("car_original", 2)) ;
+        var allOriginal = TestApp.Input("Originals", "track_original", "", ("car_original", 2));
         var id = await app.Create(allOriginal);
         await app.Admin.Get($"/api/downloads/events/{id}", HttpStatusCode.Forbidden);
         Assert.Empty(helper.ModRequests);
 
         var mixed = await app.Create(TestApp.Input("Mixed", cars: [("car_a", 1), ("car_original", 1)]));
-        using (var response = await Download(app, $"/api/downloads/events/{mixed}"))
+        using var sam = await app.AddDriver("sam");   // has no library, so is offered everything
+        using (var response = await sam.Http.GetAsync($"/api/downloads/events/{mixed}?from={helper.UserId}"))
             await response.Content.ReadAsByteArrayAsync();
         Assert.Equal(["harbor_loop", "car_a"], helper.ModRequests[0].Items.Select(i => i.Id));
 
         await helper.Disconnect();
-        await TestApp.Until(() => !app.Service<HelperLink.HelperConnection>().Connected);
+        await TestApp.Until(() => !app.Service<HelperLink.HelperConnection>().IsConnected(helper.UserId));
         var off = await app.Admin.Get("/api/downloads/cars/car_a", HttpStatusCode.ServiceUnavailable);
         Assert.Equal("helperOff", (string)off!["code"]!);
     }
@@ -201,10 +202,11 @@ public class DownloadAndHelperTests
         var (app, helper) = await Start();
         await using var _ = app;
         await using var __ = helper;
-        using var stranger = new HttpClient { BaseAddress = app.Address };
+        using var stranger = FakeHelper.Client(app.Address);
         stranger.DefaultRequestHeaders.Add(HelperProtocol.TokenHeader, "wrong");
         foreach (var url in new[] { HelperProtocol.ThumbsPath + "x", HelperProtocol.TransfersPath + "x",
-            HelperProtocol.HubPath + "/negotiate?negotiateVersion=1", HelperProtocol.RaceServerPath })
+            HelperProtocol.HubPath + "/negotiate?negotiateVersion=1", HelperProtocol.RaceServerPath,
+            HelperProtocol.RaceFilesPath + "x" })
             Assert.Equal(HttpStatusCode.Unauthorized, (await stranger.PostAsync(url, null)).StatusCode);
 
         var status = await app.Admin.Get("/api/helper/status");

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Headers;
@@ -23,9 +24,12 @@ public sealed class ServerApi : IDisposable
     private readonly HttpClient _http = new(new SocketsHttpHandler { ConnectTimeout = TimeSpan.FromSeconds(15) })
     { Timeout = Timeout.InfiniteTimeSpan };
 
+    public static readonly string ProtocolVersion = HelperProtocol.Version.ToString(CultureInfo.InvariantCulture);
+
     public ServerApi(string serverUrl, string? token = null)
     {
         _http.BaseAddress = new Uri(serverUrl);
+        _http.DefaultRequestHeaders.Add(HelperProtocol.VersionHeader, ProtocolVersion);
         if (token is not null) _http.DefaultRequestHeaders.Add(HelperProtocol.TokenHeader, token);
     }
 
@@ -63,6 +67,13 @@ public sealed class ServerApi : IDisposable
         using var reply = await _http.PutAsync(HelperProtocol.CataloguePath, content, limit.Token);
         await Check(reply, limit.Token);
         return (await reply.Content.ReadFromJsonAsync<CatalogueUploadResult>(Json, limit.Token))!;
+    }
+
+    public async Task PutRaceFilesAsync(string version, ZipContent zip, CancellationToken cancel)
+    {
+        using var limit = Limit(300, cancel);
+        using var reply = await _http.PutAsync(HelperProtocol.RaceFilesPath + Uri.EscapeDataString(version), zip, limit.Token);
+        await Check(reply, limit.Token);
     }
 
     public async Task PutThumbAsync(ThumbSource thumb, byte[] image, CancellationToken cancel)

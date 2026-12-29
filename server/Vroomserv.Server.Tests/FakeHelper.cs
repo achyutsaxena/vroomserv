@@ -10,37 +10,33 @@ using Vroomserv.Shared;
 
 namespace Vroomserv.Server.Tests;
 
-/// <summary>Speaks the helper protocol, with the sample files as its "game folder".</summary>
+/// <summary>Speaks the helper protocol, with <see cref="Samples.Files"/> as its "game folder".</summary>
 public class FakeHelper : IAsyncDisposable
 {
     private readonly HubConnection _hub;
     public HttpClient Http { get; }
     public string Token { get; }
-    public List<RaceFilesRequest> RaceRequests { get; } = [];
+    public int UserId { get; private set; }
     public List<ModsRequest> ModRequests { get; } = [];
     public List<string> Cancelled { get; } = [];
-    public Func<RaceFilesRequest, Task> OnRaceFiles { get; set; }
     public Func<ModsRequest, Task> OnMods { get; set; }
-    /// <summary>The sample set whose files are its "game folder".</summary>
-    public string Set { get; set; }
+    /// <summary>Whether the race files the server asks for are sent.</summary>
+    public bool Sends { get; set; } = true;
 
     private FakeHelper(Uri address, string token)
     {
         Token = token;
-        Set = "made-up";
-        Http = new HttpClient { BaseAddress = address };
+        Http = Client(address);
         Http.DefaultRequestHeaders.Add(HelperProtocol.TokenHeader, token);
         _hub = new HubConnectionBuilder()
-            .WithUrl(new Uri(address, HelperProtocol.HubPath), o => o.Headers.Add(HelperProtocol.TokenHeader, token))
+            .WithUrl(new Uri(address, HelperProtocol.HubPath), o =>
+            {
+                o.Headers.Add(HelperProtocol.TokenHeader, token);
+                o.Headers.Add(HelperProtocol.VersionHeader, HelperProtocol.Version.ToString());
+            })
             .AddJsonProtocol(j => j.PayloadSerializerOptions.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.CamelCase)))
             .Build();
-        OnRaceFiles = r => Upload(r.TransferId, RaceZip(r, set: Set));
         OnMods = r => Upload(r.TransferId, new byte[] { 1, 2, 3 });
-        _hub.On<RaceFilesRequest>(HelperProtocol.BuildRaceFiles, request =>
-        {
-            RaceRequests.Add(request);
-            _ = Task.Run(() => OnRaceFiles(request));
-        });
         _hub.On<ModsRequest>(HelperProtocol.SendMods, request =>
         {
             ModRequests.Add(request);
@@ -49,23 +45,33 @@ public class FakeHelper : IAsyncDisposable
         _hub.On<string>(HelperProtocol.CancelTransfer, Cancelled.Add);
     }
 
-    public static async Task<string> Pair(TestApp app)
+    /// <summary>A client that says it speaks the current protocol.</summary>
+    public static HttpClient Client(Uri address)
     {
-        var code = (string)(await app.Admin.Post("/api/helper/pairing-code"))!["code"]!;
-        using var http = new HttpClient { BaseAddress = app.Address };
+        var http = new HttpClient { BaseAddress = address };
+        http.DefaultRequestHeaders.Add(HelperProtocol.VersionHeader, HelperProtocol.Version.ToString());
+        return http;
+    }
+
+    public static async Task<string> Pair(TestApp app, Browser? user = null)
+    {
+        var code = (string)(await (user ?? app.Admin).Post("/api/helper/pairing-code"))!["code"]!;
+        using var http = Client(app.Address);
         var response = await http.PostAsJsonAsync(HelperProtocol.PairPath, new PairRequest(code.ToLowerInvariant()));
         response.EnsureSuccessStatusCode();
         return (await response.Content.ReadFromJsonAsync<PairResponse>())!.Token;
     }
 
     /// <param name="catalogue">Null connects without sending one.</param>
+    /// <param name="user">Whose PC this is; the admin when null.</param>
     public static async Task<FakeHelper> Connect(TestApp app, CatalogueUpload? catalogue, string? token = null,
-        Action<FakeHelper>? setUp = null)
+        Action<FakeHelper>? setUp = null, Browser? user = null)
     {
-        var helper = new FakeHelper(app.Address, token ?? await Pair(app));
+        var helper = new FakeHelper(app.Address, token ?? await Pair(app, user));
+        helper.UserId = (int)(await (user ?? app.Admin).Get("/api/auth/me"))!["id"]!;
         setUp?.Invoke(helper);
         await helper._hub.StartAsync();
-        await TestApp.Until(() => app.Service<HelperLink.HelperConnection>().Connected);
+        await TestApp.Until(() => app.Service<HelperLink.HelperConnection>().IsConnected(helper.UserId));
         if (catalogue is not null) await helper.SendCatalogue(catalogue);
         return helper;
     }
@@ -81,7 +87,30 @@ public class FakeHelper : IAsyncDisposable
         content.Headers.ContentEncoding.Add("gzip");
         var response = await Http.PutAsync(HelperProtocol.CataloguePath, content);
         Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
-        return (await response.Content.ReadFromJsonAsync<CatalogueUploadResult>())!;
+        var result = (await response.Content.ReadFromJsonAsync<CatalogueUploadResult>())!;
+        if (Sends)
+            foreach (var version in result.MissingFiles ?? [])
+                Assert.Equal(HttpStatusCode.NoContent, await SendFiles(version));
+        return result;
+    }
+
+    public async Task<HttpStatusCode> SendFiles(string version, byte[]? zip = null)
+    {
+        zip ??= Zip(Samples.Files[version].Select(f => (f.Key, f.Value)).ToArray());
+        using var response = await Http.PutAsync(HelperProtocol.RaceFilesPath + version, new ByteArrayContent(zip));
+        return response.StatusCode;
+    }
+
+    public static byte[] Zip(params (string Path, byte[] Bytes)[] files)
+    {
+        var zip = new MemoryStream();
+        using (var archive = new ZipArchive(zip, ZipArchiveMode.Create, leaveOpen: true))
+            foreach (var (path, bytes) in files)
+            {
+                using var entry = archive.CreateEntry(path).Open();
+                entry.Write(bytes);
+            }
+        return zip.ToArray();
     }
 
     public async Task<HttpStatusCode> Upload(string transferId, byte[] bytes) =>
@@ -91,37 +120,6 @@ public class FakeHelper : IAsyncDisposable
         Http.PostAsJsonAsync(HelperProtocol.TransfersPath + transferId + "/error", new TransferError(message));
 
     public Task Disconnect() => _hub.StopAsync();
-
-    /// <summary>The race files of a request, taken from the sample files.</summary>
-    public static byte[] RaceZip(RaceFilesRequest request, string? leaveOut = null, string[]? extra = null,
-        string set = "made-up")
-    {
-        var source = Path.Combine(Samples.Folder(set), "source");
-        var track = $"content/tracks/{request.TrackId}/";
-        var data = track + (request.LayoutId == "" ? "" : request.LayoutId + "/") + "data/";
-        var wanted = new[]
-        {
-            track + (request.LayoutId == "" ? "models.ini" : $"models_{request.LayoutId}.ini"),
-            data + "surfaces.ini", data + "drs_zones.ini", "system/data/surfaces.ini",
-        };
-
-        var zip = new MemoryStream();
-        using (var archive = new ZipArchive(zip, ZipArchiveMode.Create, leaveOpen: true))
-        {
-            void Add(string name, byte[] bytes)
-            {
-                if (name == leaveOut) return;
-                using var entry = archive.CreateEntry(name).Open();
-                entry.Write(bytes);
-            }
-            foreach (var name in wanted)
-                if (File.Exists(Path.Combine(source, name)))
-                    Add(name, File.ReadAllBytes(Path.Combine(source, name)));
-            foreach (var car in request.CarIds) Add($"content/cars/{car}/data.acd", [1, 2, 3]);
-            foreach (var name in extra ?? []) Add(name, [6]);
-        }
-        return zip.ToArray();
-    }
 
     public async ValueTask DisposeAsync()
     {

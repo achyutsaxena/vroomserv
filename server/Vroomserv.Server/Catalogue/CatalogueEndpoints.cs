@@ -1,11 +1,13 @@
+using Vroomserv.Server.Accounts;
 using Vroomserv.Server.Web;
+using Vroomserv.Shared;
 
 namespace Vroomserv.Server.Catalogue;
 
-public record CarView(string Id, string Name, string? Brand, bool Original, string? Problem,
+public record CarView(string Id, string Version, IReadOnlyList<int> Owners, string Name, string? Brand, bool Original, string? Problem,
     long SizeBytes, string? ThumbUrl, int SkinCount);
 public record LayoutView(string Id, string Name, int? Pitboxes, string? Length, string? PreviewUrl, string? OutlineUrl);
-public record TrackView(string Id, string Name, bool Original, long SizeBytes, IReadOnlyList<LayoutView> Layouts);
+public record TrackView(string Id, string Version, IReadOnlyList<int> Owners, string Name, bool Original, long SizeBytes, IReadOnlyList<LayoutView> Layouts);
 
 public static class CatalogueEndpoints
 {
@@ -19,17 +21,18 @@ public static class CatalogueEndpoints
             return new
             {
                 updatedAt = data.UpdatedAt,
-                cars = data.Cars.Select(c => new CarView(c.Id, c.Name, c.Brand, c.Original, c.Problem, c.SizeBytes,
-                    CatalogueStore.ThumbUrl(c.ThumbHash), c.Skins.Count)),
-                tracks = data.Tracks.Select(t => new TrackView(t.Id, t.Name, t.Original, t.SizeBytes,
-                    t.Layouts.Select(l => new LayoutView(l.Id, l.Name, l.Pitboxes, l.Length,
+                cars = data.Cars.Select(e => new CarView(e.Id, e.Version, e.Owners, e.Name, e.Car!.Brand, e.Original,
+                    e.Car.Problem, e.SizeBytes, CatalogueStore.ThumbUrl(e.Car.ThumbHash), e.Car.Skins.Count)),
+                tracks = data.Tracks.Select(e => new TrackView(e.Id, e.Version, e.Owners, e.Name, e.Original,
+                    e.SizeBytes, e.Track!.Layouts.Select(l => new LayoutView(l.Id, l.Name, l.Pitboxes, l.Length,
                         CatalogueStore.ThumbUrl(l.PreviewHash), CatalogueStore.ThumbUrl(l.OutlineHash))).ToList())),
             };
         });
 
-        api.MapGet("/catalogue/cars/{id}/skins", (string id, CatalogueStore store) =>
-            (store.Data.Car(id) ?? throw ApiException.NotFound("That car is not in the catalogue."))
-            .Skins.Select(s => new { id = s.Id, name = s.Name, thumbUrl = CatalogueStore.ThumbUrl(s.ThumbHash) }));
+        api.MapGet("/catalogue/cars/{id}/skins", (string id, string? version, HttpContext c, CatalogueStore store) =>
+            (store.Data.Find(ContentKind.Car, id, version, CurrentUser.From(c.User).Id)
+                ?? throw ApiException.NotFound("That car is not in the catalogue."))
+            .Car!.Skins.Select(s => new { id = s.Id, name = s.Name, thumbUrl = CatalogueStore.ThumbUrl(s.ThumbHash) }));
 
         api.MapGet("/thumbs/{hash}", (string hash, AppOptions options, HttpContext context) =>
         {

@@ -40,6 +40,10 @@ public sealed class HelperService : IAsyncDisposable
     private Task _connectionTask = Task.CompletedTask;
     private ServerApi? _api;
     private string? _message;
+    private bool _tooOld;
+    private int _ownRescans;
+    private const int MostOwnRescans = 3; // in a row, so a folder that never settles cannot keep it busy
+    private const string TooOldMessage = "This Vroom Helper is too old. Download the new one.";
     private const string ChooseFolderMessage = "Assetto Corsa was not found. Choose its folder.";
 
     public Settings Settings { get; }
@@ -49,7 +53,8 @@ public sealed class HelperService : IAsyncDisposable
     /// <summary>One plain sentence about the last problem, or null. A game folder still to be chosen is always said.</summary>
     public string? Message
     {
-        get => _message ?? (AcFolder.IsValid(Settings.AcFolder) ? null : ChooseFolderMessage);
+        get => _tooOld ? TooOldMessage
+            : _message ?? (AcFolder.IsValid(Settings.AcFolder) ? null : ChooseFolderMessage);
         private set => _message = value;
     }
     public IReadOnlyCollection<Transfer> Transfers => [.. _transfers.Values];
@@ -87,7 +92,11 @@ public sealed class HelperService : IAsyncDisposable
         return true;
     }
 
-    public Task RescanAsync() => Task.Run(ScanAndUploadAsync); // never on the window's thread
+    public Task RescanAsync()
+    {
+        _ownRescans = 0;
+        return Task.Run(ScanAndUploadAsync); // never on the window's thread
+    }
 
     private async Task ScanAndUploadAsync()
     {
@@ -154,6 +163,7 @@ public sealed class HelperService : IAsyncDisposable
         Settings.Save();
         State = ConnectionState.NotPaired;
         Unreachable = false;
+        _tooOld = false;
         Message = message;
     }
 
@@ -172,6 +182,7 @@ public sealed class HelperService : IAsyncDisposable
         _api = new ServerApi(url, token);
         State = ConnectionState.Connecting;
         Unreachable = false;
+        _tooOld = false;
         Message = null;
         var cancel = _connection.Token;
         _connectionTask = Task.Run(() => RunConnectionAsync(url, token, cancel));
@@ -191,11 +202,13 @@ public sealed class HelperService : IAsyncDisposable
         {
             var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             await using var hub = new HubConnectionBuilder()
-                .WithUrl(url + HelperProtocol.HubPath, o => o.Headers[HelperProtocol.TokenHeader] = token)
+                .WithUrl(url + HelperProtocol.HubPath, o =>
+                {
+                    o.Headers[HelperProtocol.TokenHeader] = token;
+                    o.Headers[HelperProtocol.VersionHeader] = ServerApi.ProtocolVersion;
+                })
                 .AddJsonProtocol(o => o.PayloadSerializerOptions.Converters.Add(ServerApi.Json.Converters[0]))
                 .Build();
-            hub.On<RaceFilesRequest>(HelperProtocol.BuildRaceFiles, request => Begin(request.TransferId, "Race files",
-                scan => TransferFiles.ForRace(scan, request)));
             hub.On<ModsRequest>(HelperProtocol.SendMods, request => Begin(request.TransferId, Describe(request),
                 scan => TransferFiles.ForMods(scan, request)));
             hub.On<string>(HelperProtocol.CancelTransfer, id =>
@@ -210,6 +223,7 @@ public sealed class HelperService : IAsyncDisposable
                 await hub.StartAsync(cancel);
                 State = ConnectionState.Connected;
                 Unreachable = false;
+                _tooOld = false;
                 delay = TimeSpan.FromSeconds(1);
                 _log.Write("Connected.");
                 Message = null;
@@ -223,14 +237,21 @@ public sealed class HelperService : IAsyncDisposable
                 _ = Task.Run(Refused, CancellationToken.None);
                 return;
             }
+            catch (HttpRequestException e) when (e.StatusCode == HttpStatusCode.UpgradeRequired)
+            {
+                _log.Write("The server says this Vroom Helper is too old.");
+                _tooOld = true;
+                delay = MaxRetryDelay; // only an update or a change on the server helps
+            }
             catch (Exception e)
             {
+                _tooOld = false;
                 _log.Write($"Could not connect: {e.Message}");
                 Message = "The server cannot be reached.";
             }
 
             State = ConnectionState.Waiting;
-            Unreachable = true;
+            Unreachable = !_tooOld;
             try { await Task.Delay(delay, cancel); }
             catch (OperationCanceledException) { return; }
             delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, MaxRetryDelay.Ticks));
@@ -258,6 +279,9 @@ public sealed class HelperService : IAsyncDisposable
                 _log.Write($"Catalogue sent, {result.MissingThumbs.Count} pictures wanted.");
                 if (result.RaceServerNeeded is { } program)
                     await SendRaceServerAsync(api, scan.AcFolder, program, cancel);
+                if (result.MissingFiles is { Count: > 0 } wanted)
+                    await SendRaceFilesAsync(api, scan, wanted, cancel);
+                else _ownRescans = 0;
                 var failed = 0;
                 await Parallel.ForEachAsync(result.MissingThumbs,
                     new ParallelOptions { MaxDegreeOfParallelism = 3, CancellationToken = cancel },
@@ -288,6 +312,74 @@ public sealed class HelperService : IAsyncDisposable
             _log.Write($"Could not send the catalogue: {e.Message}");
             Message = "The list of cars and tracks could not be sent. Press Rescan to try again.";
         }
+    }
+
+    /// <summary>
+    /// Sends the race files the server does not have. Files changed since the scan are scanned and sent again;
+    /// what fails for another reason is said.
+    /// </summary>
+    private async Task SendRaceFilesAsync(ServerApi api, ScanResult scan, IReadOnlyList<string> wanted, CancellationToken cancel)
+    {
+        var before = _message; // a problem said earlier stays
+        int done = 0, failed = 0, changed = 0;
+        Say();
+        await Parallel.ForEachAsync(wanted,
+            new ParallelOptions { MaxDegreeOfParallelism = 3, CancellationToken = cancel },
+            async (version, ct) =>
+            {
+                var names = scan.Cars.Values.Where(c => c.Version == version).Select(c => c.Id)
+                    .Concat(scan.Tracks.Values.Where(t => t.Version == version).Select(t => t.Id));
+                var name = names.FirstOrDefault() ?? "the game";
+                try
+                {
+                    var files = StillThere(scan, version);
+                    if (files is not null)
+                    {
+                        using var zip = new ZipContent(files);
+                        try { await api.PutRaceFilesAsync(version, zip, ct); }
+                        // It may have changed while it was being sent.
+                        catch (HttpRequestException) when (StillThere(scan, version) is null) { files = null; }
+                    }
+                    if (files is null)
+                    {
+                        Interlocked.Increment(ref changed);
+                        _log.Write($"The race files of {name} have changed since the scan.");
+                    }
+                }
+                catch (Exception e) when (e is not PairingRejectedException && !ct.IsCancellationRequested)
+                {
+                    Interlocked.Increment(ref failed);
+                    _log.Write($"Could not send the race files of {name}: {e.Message}");
+                }
+                Interlocked.Increment(ref done);
+                Say();
+            });
+        _log.Write($"Sent race files: {wanted.Count} wanted, {failed} failed, {changed} changed.");
+
+        var again = changed > 0 && _ownRescans < MostOwnRescans;
+        if (changed == 0) _ownRescans = 0;
+        else if (again) _ownRescans++;
+        else failed += changed;
+        Message = failed switch
+        {
+            0 => before,
+            1 => "1 car or track could not be sent, so events cannot use it yet. See the log.",
+            _ => $"{failed} cars or tracks could not be sent, so events cannot use them yet. See the log.",
+        };
+        if (again) _ = Task.Run(ScanAndUploadAsync); // its upload waits for this one to end
+
+        void Say() => Message = $"Sending race files to the server: {Volatile.Read(ref done)} of {wanted.Count}.";
+    }
+
+    /// <summary>The files of a wanted version, or null when what is on disk no longer gives that version.</summary>
+    private static List<ZipSource>? StillThere(ScanResult scan, string version)
+    {
+        List<ZipSource>? files;
+        try { files = TransferFiles.ForVersion(scan, version); }
+        catch (TransferRefusedException) { return null; } // the folder is gone
+        return files is not null && RaceFiles.Version(files.Select(f => new ContentFile(f.EntryName, f.FilePath, f.Size, default))) == version
+            ? files
+            : null;
     }
 
     /// <summary>Sends the server the race server program from the game folder. A problem is shown, never fatal.</summary>

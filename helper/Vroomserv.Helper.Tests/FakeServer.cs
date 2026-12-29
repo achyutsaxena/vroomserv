@@ -33,6 +33,7 @@ public sealed class FakeServer : IAsyncDisposable
         public override Task OnConnectedAsync()
         {
             server.ConnectionId = Context.ConnectionId;
+            server.HubProtocol = Context.GetHttpContext()!.Request.Headers[HelperProtocol.VersionHeader];
             server.Connections++;
             return Task.CompletedTask;
         }
@@ -55,6 +56,16 @@ public sealed class FakeServer : IAsyncDisposable
     public int PicturesBeforeRaceServer { get; private set; }
     public ConcurrentDictionary<string, byte[]> Thumbs { get; } = new();
     public ConcurrentDictionary<string, Upload> Uploads { get; } = new();
+    /// <summary>Race files by version. A version already here is not asked for again.</summary>
+    public ConcurrentDictionary<string, byte[]> RaceFiles { get; } = new();
+    public ConcurrentQueue<string> RaceFilePuts { get; } = new();
+    public ConcurrentDictionary<string, bool> RefusedVersions { get; } = new();
+    /// <summary>Method and path of every request without the protocol header's right value.</summary>
+    public ConcurrentQueue<string> WithoutProtocol { get; } = new();
+    public ConcurrentQueue<string> Requests { get; } = new();
+    public string? HubProtocol { get; private set; }
+    /// <summary>Answer 426 to everything, as a server newer than the helper does.</summary>
+    public bool RefuseProtocol { get; set; }
 
     public static async Task<FakeServer> StartAsync(int port = 0)
     {
@@ -69,7 +80,15 @@ public sealed class FakeServer : IAsyncDisposable
 
         app.Use(async (context, next) =>
         {
-            if (context.Request.Path != HelperProtocol.PairPath &&
+            var request = $"{context.Request.Method} {context.Request.Path}";
+            server.Requests.Enqueue(request);
+            if (context.Request.Headers[HelperProtocol.VersionHeader] != "2") server.WithoutProtocol.Enqueue(request);
+            if (server.RefuseProtocol)
+            {
+                context.Response.StatusCode = 426;
+                await context.Response.WriteAsJsonAsync(new { message = "This Vroom Helper is too old. Download the new one." });
+            }
+            else if (context.Request.Path != HelperProtocol.PairPath &&
                 (server.RefuseToken || context.Request.Headers[HelperProtocol.TokenHeader] != Token))
                 context.Response.StatusCode = 401;
             else await next();
@@ -87,7 +106,9 @@ public sealed class FakeServer : IAsyncDisposable
             var hashes = catalogue.Cars.SelectMany(c => c.Skins.Select(s => s.ThumbHash).Append(c.ThumbHash))
                 .Concat(catalogue.Tracks.SelectMany(t => t.Layouts.SelectMany(l => new[] { l.PreviewHash, l.OutlineHash })))
                 .OfType<string>().Distinct().Where(h => !server.Thumbs.ContainsKey(h)).ToList();
-            return Results.Json(new CatalogueUploadResult(hashes, server.RaceServerNeeded));
+            var missing = catalogue.Cars.Select(c => c.Version).Concat(catalogue.Tracks.Select(t => t.Version))
+                .Append(catalogue.GameVersion).Where(v => v != "" && !server.RaceFiles.ContainsKey(v)).Distinct().ToList();
+            return Results.Json(new CatalogueUploadResult(hashes, server.RaceServerNeeded, missing));
         });
         app.MapPut(HelperProtocol.RaceServerPath, async (HttpRequest request) =>
         {
@@ -97,6 +118,23 @@ public sealed class FakeServer : IAsyncDisposable
             server.PicturesBeforeRaceServer = server.Thumbs.Count;
             server.RaceServer = file.ToArray();
             server.RaceServerNeeded = null;
+            return Results.NoContent();
+        });
+        app.MapPut(HelperProtocol.RaceFilesPath + "{version}", async (string version, HttpRequest request) =>
+        {
+            var body = new MemoryStream();
+            await request.Body.CopyToAsync(body);
+            server.RaceFilePuts.Enqueue(version);
+            // The server's own check: the version of what arrived.
+            using var zip = new ZipArchive(new MemoryStream(body.ToArray()));
+            var received = ContentVersion.Of(zip.Entries.Select(e =>
+            {
+                using var entry = e.Open();
+                return (e.FullName, System.Security.Cryptography.SHA256.HashData(entry));
+            }).ToList());
+            if (received != version || server.RefusedVersions.ContainsKey(version))
+                return Results.Json(new { message = "Those are not the files of that version." }, statusCode: 400);
+            server.RaceFiles[version] = body.ToArray();
             return Results.NoContent();
         });
         app.MapPut(HelperProtocol.ThumbsPath + "{hash}", async (string hash, HttpRequest request) =>

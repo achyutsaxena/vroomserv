@@ -78,15 +78,16 @@ public class ImportAndPackingTests
     public async Task Getting_ready_reproduces_the_track_and_system_files_of_all_samples_byte_for_byte(string set, int total)
     {
         await using var app = await TestApp.Start(importPath: Samples.PacksOf(set));
-        await using var helper = await FakeHelper.Connect(app, Samples.Catalogue(set), setUp: h => h.Set = set);
+        await using var helper = await FakeHelper.Connect(app, Samples.Catalogue(set));
 
         var events = await app.Events();
         foreach (var e in events)
         {
             var id = (int)e["id"]!;
-            var count = helper.RaceRequests.Count;
+            // Emptied first, so that what is compared was really written by getting ready.
+            Directory.Delete(app.EventFile(id, "content"), true);
+            Directory.Delete(app.EventFile(id, "system"), true);
             await app.Admin.Post($"/api/events/{id}/get-ready", null, System.Net.HttpStatusCode.Accepted);
-            await TestApp.Until(() => helper.RaceRequests.Count > count);
             var done = await app.WaitForEvent(id, x => (string)x["state"]! != "preparing");
             Assert.Null(done["problem"]);
             Assert.Equal("ready", (string)done["state"]!);
@@ -94,7 +95,7 @@ public class ImportAndPackingTests
             var folder = Path.Combine(Samples.PacksOf(set), (string)e["name"]!);
             var actual = Files(app.EventFile(id), "content", "system");
             var cars = actual.Keys.Where(k => k.StartsWith("content/cars/")).ToList();
-            Assert.Equal(helper.RaceRequests[^1].CarIds.Count, cars.Count);
+            Assert.Equal((await app.Event(id))["input"]!["cars"]!.AsArray().Count, cars.Count);
             cars.ForEach(k => actual.Remove(k));
             Same(Files(folder, "content", "system"), actual);
             Same(Files(folder, "cfg"), Files(app.EventFile(id), "cfg"));

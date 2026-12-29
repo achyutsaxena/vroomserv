@@ -6,8 +6,11 @@ namespace Vroomserv.Server.HelperLink;
 public class TransferFailedException(string message) : Exception(message);
 
 /// <summary>Something the server asked Vroom Helper to upload, and what to do with the bytes.</summary>
-public class Transfer(Func<Stream, CancellationToken, Task> consume)
+public class Transfer(int userId, Func<Stream, CancellationToken, Task> consume)
 {
+    /// <summary>Whose helper it was sent to. No other can answer it.</summary>
+    public int UserId { get; } = userId;
+
     private readonly TaskCompletionSource _arrived = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly TaskCompletionSource _finished = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -83,9 +86,9 @@ public class Transfers
 {
     private readonly ConcurrentDictionary<string, Transfer> _open = new();
 
-    public Transfer Create(Func<Stream, CancellationToken, Task> consume)
+    public Transfer Create(int userId, Func<Stream, CancellationToken, Task> consume)
     {
-        var transfer = new Transfer(consume);
+        var transfer = new Transfer(userId, consume);
         _open[transfer.Id] = transfer;
         return transfer;
     }
@@ -95,9 +98,9 @@ public class Transfers
     public void Remove(Transfer transfer) => _open.TryRemove(transfer.Id, out _);
 
     /// <summary>The helper went away, so uploads that have not started never will.</summary>
-    public void FailWaiting()
+    public void FailWaiting(int userId)
     {
-        foreach (var transfer in _open.Values.Where(t => !t.HasArrived))
+        foreach (var transfer in _open.Values.Where(t => t.UserId == userId && !t.HasArrived))
             transfer.Fail("Vroom Helper disconnected.");
     }
 }

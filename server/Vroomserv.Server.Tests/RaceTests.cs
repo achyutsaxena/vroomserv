@@ -122,22 +122,15 @@ public class RaceTests
             ["Vroomserv:RaceHttpPort"] = "18091",
         });
         const string track = "ks_vallelunga", layout = "club_circuit", car = "ks_mazda_mx5_cup";
+        var trackFolder = Path.Combine(ac, "content", "tracks", track);
+        (string, byte[]) Read(string folder, string path) => (path, File.ReadAllBytes(Path.Combine(folder, path)));
+        var trackFiles = new[] { $"models_{layout}.ini", $"{layout}/data/surfaces.ini", $"{layout}/data/drs_zones.ini" }
+            .Where(p => File.Exists(Path.Combine(trackFolder, p))).Select(p => Read(trackFolder, p)).ToArray();
         await using var helper = await FakeHelper.Connect(app, new Shared.CatalogueUpload(
-            [Samples.Car(car)],
-            [new Shared.TrackInfo(track, track, true, 1, [new Shared.LayoutInfo(layout, layout, 20, null, null, null)])]));
-        helper.OnRaceFiles = request =>
-        {
-            var zip = new MemoryStream();
-            using (var archive = new System.IO.Compression.ZipArchive(zip, System.IO.Compression.ZipArchiveMode.Create, true))
-                foreach (var path in RaceFiles.Expected(request.TrackId, request.LayoutId, request.CarIds).Keys)
-                {
-                    var file = Path.Combine(ac, path);
-                    if (!File.Exists(file)) continue;
-                    using var entry = archive.CreateEntry(path).Open();
-                    entry.Write(File.ReadAllBytes(file));
-                }
-            return helper.Upload(request.TransferId, zip.ToArray());
-        };
+            [Samples.Car(car) with { Version = Samples.Version(Read(Path.Combine(ac, "content", "cars", car), "data.acd")) }],
+            [new Shared.TrackInfo(track, track, true, 1, [new Shared.LayoutInfo(layout, layout, 20, null, null, null)],
+                Samples.Version(trackFiles))],
+            Samples.Version(Read(Path.Combine(ac, "system", "data"), "surfaces.ini"))));
         var input = TestApp.Input("test race", track, layout, (car, 2)) with { Csp = new(false, 0) };
         Assert.Equal("0", input.Settings["SERVER.REGISTER_TO_LOBBY"]);
         input.Settings["SERVER.WELCOME_MESSAGE"] = "Welcome";

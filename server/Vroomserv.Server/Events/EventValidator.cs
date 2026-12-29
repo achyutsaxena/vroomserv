@@ -26,7 +26,12 @@ public static class EventValidator
     {
         Require(input is { Cars: not null, Sessions: { Booking: not null, Practice: not null, Qualify: not null, Race: not null },
             Weathers: not null, Csp: not null, Settings: not null }, "Part of the event is missing.");
-        var e = input! with { Name = input!.Name?.Trim() ?? "", LayoutId = input.LayoutId ?? "" };
+        var e = input! with
+        {
+            Name = input!.Name?.Trim() ?? "", LayoutId = input.LayoutId ?? "",
+            TrackVersion = Version(input.TrackVersion),
+            Cars = input.Cars.Select(c => c is null ? c! : c with { Version = Version(c.Version) }).ToList(),
+        };
 
         Require(OneLine(e.Name, 80) && e.Name.Length > 0, "Give the event a name of up to 80 characters.");
         Require(ContentId.IsSafe(e.TrackId), "Choose a track.");
@@ -87,6 +92,13 @@ public static class EventValidator
         return e with { Settings = settings };
     }
 
+    private static string? Version(string? version)
+    {
+        if (string.IsNullOrEmpty(version)) return null;
+        Require(CatalogueStore.IsVersion(version), "One of the versions is not valid.");
+        return version;
+    }
+
     private static string Setting(SettingField field, string? value)
     {
         var message = $"{field.Label} is not valid.";
@@ -109,11 +121,22 @@ public static class EventValidator
 
     /// <summary>Checks the track and cars against the catalogue.</summary>
     /// <param name="keptSkins">Skins the event already has, accepted even if the catalogue no longer lists them.</param>
-    public static void Content(EventInput input, int slots, CatalogueData catalogue, ISet<string> keptSkins)
+    /// <param name="keptItems">Versions the event already has, accepted even when nobody has them any more.</param>
+    public static void Content(EventInput input, int slots, CatalogueData catalogue, int? ownerId,
+        ISet<string> keptSkins, HashSet<(ContentKind Kind, string Id, string? Version)> keptItems)
     {
-        var track = catalogue.Track(input.TrackId);
-        Require(track is not null && track.Id == input.TrackId, "That track is not in the catalogue.");
-        Require(track!.Layouts.Count > 0, $"{track.Name} has no layout that can be raced.");
+        Entry Find(ContentKind kind, string id, string? version, string missing)
+        {
+            var any = catalogue.Find(kind, id, null, ownerId);
+            Require(any is not null && any.Id == id, missing);
+            var entry = catalogue.Find(kind, id, version, ownerId);
+            if (entry is null && keptItems.Contains((kind, id, version))) entry = any;
+            Require(entry is not null, $"Nobody shares that version of {any!.Name}.");
+            return entry!;
+        }
+
+        var track = Find(ContentKind.Track, input.TrackId, input.TrackVersion, "That track is not in the catalogue.").Track!;
+        Require(track.Layouts.Count > 0, $"{track.Name} has no layout that can be raced.");
         var layout = track.Layouts.FirstOrDefault(l => l.Id == input.LayoutId);
         Require(layout is not null, "That layout is not in the catalogue.");
         if (layout!.Pitboxes is { } pits and > 0)
@@ -122,9 +145,9 @@ public static class EventValidator
 
         foreach (var pick in input.Cars)
         {
-            var car = catalogue.Car(pick.CarId);
-            Require(car is not null && car.Id == pick.CarId, $"The car {pick.CarId} is not in the catalogue.");
-            Require(car!.Problem is null, $"{car.Name} cannot be used: {car.Problem}");
+            var car = Find(ContentKind.Car, pick.CarId, pick.Version,
+                $"The car {pick.CarId} is not in the catalogue.").Car!;
+            Require(car.Problem is null, $"{car.Name} cannot be used: {car.Problem}");
             foreach (var skin in pick.Skins ?? [])
                 Require(string.IsNullOrEmpty(skin) || keptSkins.Contains(skin) || car.Skins.Any(s => s.Id == skin),
                     $"{car.Name} has no skin called {skin}.");

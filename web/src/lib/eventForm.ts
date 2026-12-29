@@ -1,4 +1,5 @@
 import type { Car, EventCar, EventInput, Layout, SettingGroup, Track } from '../api/types.ts';
+import { findEntry } from './library.ts';
 
 export const MAX_SLOTS = 64;
 
@@ -8,7 +9,8 @@ export function slotCount(cars: EventCar[]): number {
 
 /** The same cars, numbers and skins, in the same order. */
 export function sameCars(a: EventCar[], b: EventCar[]): boolean {
-  const key = (cars: EventCar[]) => JSON.stringify(cars.map((c) => [c.carId, c.count, trimSkins(c.skins, c.count)]));
+  const key = (cars: EventCar[]) =>
+    JSON.stringify(cars.map((c) => [c.carId, c.version ?? null, c.count, trimSkins(c.skins, c.count)]));
   return key(a) === key(b);
 }
 
@@ -20,7 +22,11 @@ export function savedContent(form: EventInput, saved?: { input: EventInput; slot
   const cars = saved !== undefined && sameCars(form.cars, saved.input.cars);
   return {
     slots: cars ? saved.slots : slotCount(form.cars),
-    unchanged: cars && saved.input.trackId === form.trackId && saved.input.layoutId === form.layoutId,
+    unchanged:
+      cars &&
+      saved.input.trackId === form.trackId &&
+      (saved.input.trackVersion ?? null) === (form.trackVersion ?? null) &&
+      saved.input.layoutId === form.layoutId,
   };
 }
 
@@ -32,10 +38,21 @@ export function maxSlots(layout: Layout | undefined): number {
   return Math.min(MAX_SLOTS, layout?.pitboxes || MAX_SLOTS);
 }
 
-export function addCar(input: EventInput, carId: string): EventInput {
+/** True when the event holds this car in another version than the one being chosen. */
+export function replacesVersion(input: EventInput, carId: string, version?: string): boolean {
+  const held = input.cars.find((c) => c.carId === carId)?.version;
+  return held != null && version !== undefined && held !== version;
+}
+
+/** An event holds one version of an id, so another version takes the first one's place. */
+export function addCar(input: EventInput, carId: string, version?: string): EventInput {
+  const chosen = version === undefined ? {} : { version };
   const existing = input.cars.find((c) => c.carId === carId);
-  if (existing) return setCount(input, carId, existing.count + 1);
-  return { ...input, cars: [...input.cars, { carId, count: 1, skins: [] }] };
+  if (!existing) return { ...input, cars: [...input.cars, { carId, ...chosen, count: 1, skins: [] }] };
+  const replacing = replacesVersion(input, carId, version);
+  const cars = input.cars.map((c) => (c === existing ? { ...c, ...chosen, skins: replacing ? [] : c.skins } : c));
+  const updated = { ...input, cars };
+  return replacing ? updated : setCount(updated, carId, existing.count + 1);
 }
 
 /** A count of zero removes the car. */
@@ -68,6 +85,13 @@ export function normaliseTime(text: string): string | null {
 /** The server takes whole numbers only, and an empty box is not a number. */
 const whole0 = (n: number) => (Number.isFinite(n) ? Math.round(n) : 0);
 
+/** An entry whose race files are not known yet has an empty version, which is not sent. */
+const car = ({ version, ...rest }: EventCar): EventCar => ({
+  ...rest,
+  ...(version ? { version } : {}),
+  skins: trimSkins(rest.skins, rest.count),
+});
+
 /** The form's state as the body to send. */
 export function toEventInput(form: EventInput): EventInput {
   const { booking, practice, qualify, race } = form.sessions;
@@ -75,7 +99,8 @@ export function toEventInput(form: EventInput): EventInput {
     ...form,
     name: form.name.trim(),
     timeOfDay: normaliseTime(form.timeOfDay.slice(0, 5)) ?? form.timeOfDay,
-    cars: form.cars.map((car) => ({ ...car, skins: trimSkins(car.skins, car.count) })),
+    trackVersion: form.trackVersion || null,
+    cars: form.cars.map(car),
     sessions: {
       booking: { ...booking, minutes: whole0(booking.minutes) },
       practice: { ...practice, minutes: whole0(practice.minutes) },
@@ -117,7 +142,8 @@ export function validate(
   const errors: Errors = {};
   if (!form.name.trim()) errors.name = 'Give the event a name.';
 
-  const track = tracks.find((t) => t.id === form.trackId);
+  // A version nobody has any more still has its id in the catalogue; the server decides on saving.
+  const track = findEntry(tracks, form.trackId, form.trackVersion) ?? findEntry(tracks, form.trackId);
   if (!form.trackId) errors.track = 'Choose a track.';
   else if (tracks.length && !track) errors.track = 'This track is not in the catalogue any more.';
   else if (track && !track.layouts.length) errors.track = 'This track has no layout that can be raced.';
@@ -126,7 +152,7 @@ export function validate(
   const layout = findLayout(track, form.layoutId);
   const limit = maxSlots(layout);
   const unusable = form.cars
-    .map((c) => cars.find((car) => car.id === c.carId))
+    .map((c) => findEntry(cars, c.carId, c.version))
     .find((car) => car?.problem);
   const missing = cars.length > 0 && form.cars.some((c) => !cars.some((car) => car.id === c.carId));
   if (slots < 1) errors.cars = 'Add at least one car.';

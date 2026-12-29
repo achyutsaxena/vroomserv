@@ -13,10 +13,24 @@ export interface User {
   online: boolean;
   lastSeen?: string | null;
   temporaryPasswordPending: boolean;
+  /** Null when this user has no paired PC. */
+  sharing?: { connected: boolean; carCount: number; trackCount: number } | null;
+}
+
+/** Someone with a library. */
+export interface Person {
+  userId: number;
+  username: string;
+  connected: boolean;
+  carCount: number;
+  trackCount: number;
 }
 
 export interface Car {
   id: string;
+  /** Hash of the race files. The same id with another version is another entry. Empty when not known. */
+  version: string;
+  owners: number[];
   name: string;
   brand?: string | null;
   original: boolean;
@@ -37,6 +51,8 @@ export interface Layout {
 
 export interface Track {
   id: string;
+  version: string;
+  owners: number[];
   name: string;
   original: boolean;
   sizeBytes: number;
@@ -61,8 +77,12 @@ export interface EventSummary {
   state: 'draft' | 'preparing' | 'ready';
   running: boolean;
   problem?: string | null;
-  /** Asked to get ready while Vroom Helper was off; it happens by itself when it connects. */
-  waitingForHelper: boolean;
+  /** The race files are still being uploaded for the first time; it gets ready by itself. */
+  waitingForFiles: boolean;
+  /** Mods in the event's version that nobody has any more. */
+  outdated: Outdated[];
+  /** Mods the signed-in user has in another version than the event. */
+  different: Different[];
   note?: string | null;
   trackId: string;
   layoutId: string;
@@ -77,8 +97,28 @@ export interface EventSummary {
   downloadBytes: number;
 }
 
+export type ModKind = 'car' | 'track';
+
+export interface Outdated {
+  kind: ModKind;
+  id: string;
+  name: string;
+  /** The user whose library had that version and now has another. */
+  changedBy?: number | null;
+  hasNew: boolean;
+}
+
+export interface Different {
+  kind: ModKind;
+  id: string;
+  name: string;
+  version: string;
+}
+
 export interface EventCar {
   carId: string;
+  /** Null or missing matches every version; the server fills one in when the event is saved. */
+  version?: string | null;
   count: number;
   /** skins[i] is for the i-th car. An empty or missing entry means automatic. */
   skins: string[];
@@ -100,6 +140,7 @@ export interface Weather {
 export interface EventInput {
   name: string;
   trackId: string;
+  trackVersion?: string | null;
   layoutId: string;
   cars: EventCar[];
   sessions: {
@@ -170,12 +211,38 @@ export interface RaceStatus {
 }
 
 export interface HelperStatus {
-  connected: boolean;
   paired: boolean;
+  connected: boolean;
+  /** An old Vroom Helper tried to connect. */
+  updateNeeded: boolean;
   carCount: number;
   trackCount: number;
+  /** Race files still to arrive. */
+  filesLeft: number;
   catalogueUpdatedAt?: string | null;
-  raceServerReady: boolean;
+}
+
+export interface PlanItem {
+  kind: ModKind;
+  id: string;
+  version: string;
+  name: string;
+  sizeBytes: number;
+}
+
+export interface PlanPart {
+  userId: number;
+  username: string;
+  online: boolean;
+  items: PlanItem[];
+  sizeBytes: number;
+}
+
+export interface DownloadPlan {
+  parts: PlanPart[];
+  have: PlanItem[];
+  missing: PlanItem[];
+  original: PlanItem[];
 }
 
 export interface Activity {

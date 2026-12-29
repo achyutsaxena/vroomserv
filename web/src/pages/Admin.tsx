@@ -4,7 +4,6 @@ import { api } from '../api/index.ts';
 import type { User } from '../api/types.ts';
 import { Confirm, Dialog } from '../components/Dialog.tsx';
 import { Dot, Empty, Field, LoadError, Loading } from '../components/ui.tsx';
-import { formatDuration } from '../lib/countdown.ts';
 import { copyText } from '../lib/copy.ts';
 import { formatActivityTime, formatLastSeen, plural } from '../lib/format.ts';
 import { useApp } from '../state/app.tsx';
@@ -16,8 +15,7 @@ type Open =
   | { kind: 'manage'; user: User }
   | { kind: 'reset'; user: User }
   | { kind: 'remove'; user: User }
-  | { kind: 'disconnect' }
-  | { kind: 'pairing'; code: string; expiresAt: string };
+  | { kind: 'disconnect'; user: User };
 
 function CopyButton({ text, label }: { text: string; label: string }) {
   const [result, setResult] = useState('');
@@ -78,43 +76,35 @@ function AddAccount({ onAdded, onClose }: { onAdded: (username: string, password
   );
 }
 
-function PairingCode({ code, expiresAt, onClose }: { code: string; expiresAt: string; onClose: () => void }) {
-  const [left, setLeft] = useState(() => Math.max(0, (Date.parse(expiresAt) - Date.now()) / 1000));
-  useEffect(() => {
-    const timer = window.setInterval(() => setLeft(Math.max(0, (Date.parse(expiresAt) - Date.now()) / 1000)), 500);
-    return () => window.clearInterval(timer);
-  }, [expiresAt]);
-
+/** "Sharing 321 cars, 75 tracks", or the same with "offline" while the PC is not connected. */
+function Sharing({ user }: { user: User }) {
+  const { sharing } = user;
+  if (!sharing) return <span className="sharing dim">Not sharing</span>;
+  const contents = `${plural(sharing.carCount, 'car')}, ${plural(sharing.trackCount, 'track')}`;
   return (
-    <Dialog title="Pairing code" onClose={onClose}>
-      <p>Type this code into Vroom Helper on the computer that has the game. It works once.</p>
-      <p className="code">{code}</p>
-      <p className="dim">{left > 0 ? `${formatDuration(left)} left` : 'This code has expired. Make a new one.'}</p>
-      <div className="row">
-        <CopyButton text={code} label="Copy the pairing code" />
-      </div>
-      <div className="actions">
-        <button type="button" className="btn go" onClick={onClose}>
-          Done
-        </button>
-      </div>
-    </Dialog>
+    <span className="sharing dim">
+      <Dot tone={sharing.connected ? 'on' : 'off'} />
+      {sharing.connected ? `Sharing ${contents}` : `${contents}, offline`}
+    </span>
   );
 }
 
 export function Admin() {
-  const { helper, changes, notify } = useApp();
+  const { changes, notify } = useApp();
   const users = useResource(api.users);
+  const raceServer = useResource(api.raceServer);
   const activity = useResource(api.activity);
   const [open, setOpen] = useState<Open | null>(null);
   const [busy, setBusy] = useState(false);
 
   const { reload: reloadUsers } = users;
   const { reload: reloadActivity } = activity;
+  const { reload: reloadRaceServer } = raceServer;
   const refresh = useCallback(() => {
     void reloadUsers();
     void reloadActivity();
-  }, [reloadUsers, reloadActivity]);
+    void reloadRaceServer();
+  }, [reloadUsers, reloadActivity, reloadRaceServer]);
 
   useEffect(() => {
     refresh();
@@ -146,20 +136,12 @@ export function Admin() {
       notify(`Removed ${user.username}.`);
     });
 
-  const pair = () =>
+  const disconnect = (user: User) =>
     run(async () => {
-      setOpen({ kind: 'pairing', ...(await api.pairingCode()) });
-    });
-
-  const disconnect = () =>
-    run(async () => {
-      await api.disconnectHelper();
+      await api.disconnectUser(user.id);
       setOpen(null);
-      void helper.reload();
     });
 
-  const status = helper.data;
-  const contents = status ? `${plural(status.carCount, 'car')} and ${plural(status.trackCount, 'track')}` : '';
   const userNote = (u: User) =>
     u.temporaryPasswordPending ? 'Temporary password not used yet' : u.online ? 'Online now' : formatLastSeen(u.lastSeen);
   const close = () => setOpen(null);
@@ -190,22 +172,36 @@ export function Admin() {
                   <div>
                     <h3>{u.username}</h3>
                     <span className="dim">{userNote(u)}</span>
+                    <span className="phone-only sharing-phone">
+                      <Sharing user={u} />
+                    </span>
                   </div>
-                  <span className={u.role === 'admin' ? 'role admin-role' : 'role wide-only'}>
-                    {u.role === 'admin' ? 'Admin' : 'Driver'}
+                  <span className="wide-only sharing-cell">
+                    <Sharing user={u} />
+                  </span>
+                  <span className={u.role === 'admin' ? 'acts' : 'acts wide-only'}>
+                    {u.role === 'admin' ? (
+                      <span className="admin-role">Admin</span>
+                    ) : (
+                      <>
+                        {u.sharing && (
+                          <button type="button" className="link tan" onClick={() => setOpen({ kind: 'disconnect', user: u })} aria-label={`Disconnect ${u.username}'s PC`}>
+                            Disconnect PC
+                          </button>
+                        )}
+                        <button type="button" className="link tan" onClick={() => setOpen({ kind: 'reset', user: u })} aria-label={`Reset password for ${u.username}`}>
+                          Reset password
+                        </button>
+                        <button type="button" className="link danger" onClick={() => setOpen({ kind: 'remove', user: u })} aria-label={`Remove ${u.username}`}>
+                          Remove
+                        </button>
+                      </>
+                    )}
                   </span>
                   {u.role !== 'admin' && (
-                    <>
-                      <button type="button" className="link tan wide-only" onClick={() => setOpen({ kind: 'reset', user: u })} aria-label={`Reset password for ${u.username}`}>
-                        Reset password
-                      </button>
-                      <button type="button" className="link danger wide-only" onClick={() => setOpen({ kind: 'remove', user: u })} aria-label={`Remove ${u.username}`}>
-                        Remove
-                      </button>
-                      <button type="button" className="link tan phone-only" onClick={() => setOpen({ kind: 'manage', user: u })} aria-label={`Manage ${u.username}`}>
-                        Manage
-                      </button>
-                    </>
+                    <button type="button" className="link tan phone-only" onClick={() => setOpen({ kind: 'manage', user: u })} aria-label={`Manage ${u.username}`}>
+                      Manage
+                    </button>
                   )}
                 </li>
               ))}
@@ -213,34 +209,19 @@ export function Admin() {
           )}
         </section>
         <div>
-          <section className="box" aria-labelledby="helper-title">
-            <h2 id="helper-title">Vroom Helper</h2>
-            {!status ? (
-              helper.error ? <LoadError message={helper.error} retry={() => void helper.reload()} /> : <Loading what="status" />
+          <section className="box" aria-labelledby="race-server-title">
+            <h2 id="race-server-title">Race server program</h2>
+            {!raceServer.data ? (
+              raceServer.error ? <LoadError message={raceServer.error} retry={() => void raceServer.reload()} /> : <Loading what="status" />
             ) : (
               <>
                 <p className="helper-state">
-                  <Dot tone={status.connected ? 'on' : 'off'} />
-                  {status.connected ? 'Connected' : status.paired ? 'Not connected' : 'Not paired'}
+                  <Dot tone={raceServer.data.ready ? 'on' : 'off'} />
+                  {raceServer.data.ready ? 'Ready' : 'Missing'}
                 </p>
-                <p className="dim">
-                  {!status.paired
-                    ? 'Make a pairing code, then start Vroom Helper on the computer that has the game.'
-                    : status.connected
-                      ? `${contents} in the catalogue`
-                      : `Start Vroom Helper to connect. ${contents} in the catalogue.`}
-                </p>
-                <p className="dim">{status.raceServerReady ? 'Race server program ready' : 'Race server program missing'}</p>
-                <div className="row box-actions">
-                  <button type="button" className="btn sm" onClick={() => void pair()} disabled={busy}>
-                    New pairing code
-                  </button>
-                  {status.paired && (
-                    <button type="button" className="link danger" onClick={() => setOpen({ kind: 'disconnect' })}>
-                      Disconnect
-                    </button>
-                  )}
-                </div>
+                {!raceServer.data.ready && (
+                  <p className="dim">It arrives when a Vroom Helper on a PC with Assetto Corsa connects.</p>
+                )}
               </>
             )}
           </section>
@@ -295,6 +276,11 @@ export function Admin() {
         <Dialog title={open.user.username} onClose={close}>
           <p className="dim">{userNote(open.user)}</p>
           <div className="stack">
+            {open.user.sharing && (
+              <button type="button" className="btn wide" onClick={() => setOpen({ kind: 'disconnect', user: open.user })}>
+                Disconnect PC
+              </button>
+            )}
             <button type="button" className="btn wide" onClick={() => setOpen({ kind: 'reset', user: open.user })}>
               Reset password
             </button>
@@ -320,7 +306,7 @@ export function Admin() {
       {open?.kind === 'remove' && (
         <Confirm
           title="Remove account?"
-          message={`${open.user.username} will not be able to sign in. Their events stay.`}
+          message={`${open.user.username} will not be able to sign in. Their events stay; their shared cars and tracks leave the list.`}
           action="Remove account"
           busy={busy}
           onConfirm={() => void remove(open.user)}
@@ -329,15 +315,14 @@ export function Admin() {
       )}
       {open?.kind === 'disconnect' && (
         <Confirm
-          title="Disconnect Vroom Helper?"
-          message="Vroom Helper will need a new pairing code to connect again."
+          title="Disconnect PC?"
+          message={`${open.user.username}'s cars and tracks leave the list. Events that are ready keep working.`}
           action="Disconnect"
           busy={busy}
-          onConfirm={() => void disconnect()}
+          onConfirm={() => void disconnect(open.user)}
           onCancel={close}
         />
       )}
-      {open?.kind === 'pairing' && <PairingCode code={open.code} expiresAt={open.expiresAt} onClose={close} />}
     </div>
   );
 }

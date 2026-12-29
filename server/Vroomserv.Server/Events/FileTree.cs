@@ -2,6 +2,17 @@ namespace Vroomserv.Server.Events;
 
 public static class FileTree
 {
+    /// <summary>
+    /// Makes an event's results folder, or opens up one that is there. On Linux acServer makes it without
+    /// any permissions, so results are lost and the event's folder cannot be replaced or deleted.
+    /// </summary>
+    public static void OpenResults(string eventFolder)
+    {
+        var results = Directory.CreateDirectory(Path.Combine(eventFolder, "results"));
+        if (!OperatingSystem.IsWindows())
+            results.UnixFileMode |= UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+    }
+
     /// <summary>Copies a folder. Unreadable things and links are skipped.</summary>
     public static void Copy(string from, string to, ILogger? log = null)
     {

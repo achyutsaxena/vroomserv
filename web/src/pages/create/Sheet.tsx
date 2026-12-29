@@ -1,7 +1,8 @@
 import { useDroppable } from '@dnd-kit/core';
 import type { ReactNode } from 'react';
-import type { Car, EventCar, EventInput, Track } from '../../api/types.ts';
+import type { Car, EventCar, EventInput, Person, Track } from '../../api/types.ts';
 import { layoutPart } from '../../lib/format.ts';
+import { nameList, ownerNames } from '../../lib/library.ts';
 import { Outline, Picture, Thumb } from '../../components/ui.tsx';
 import { findLayout, normaliseTime, setCount, type Errors } from '../../lib/eventForm.ts';
 import { defaultWeather } from '../../lib/weather.ts';
@@ -12,12 +13,14 @@ type Change = (update: (form: EventInput) => EventInput) => void;
 export function TrackPanel(props: {
   form: EventInput;
   track?: Track;
+  /** Who has the chosen version. Empty when nobody does. */
+  owners: string;
   fallbackName?: string;
   error?: string;
   change: Change;
   onChoose: () => void;
 }) {
-  const { form, track } = props;
+  const { form, track, owners } = props;
 
   if (!form.trackId) {
     return (
@@ -60,8 +63,11 @@ export function TrackPanel(props: {
               ))}
             </select>
           ) : (
-            <span className="dim">{layoutLabel}</span>
+            <span className="dim">
+              {[layoutLabel, owners && `${layoutLabel ? 'from' : 'From'} ${owners}`].filter(Boolean).join(', ')}
+            </span>
           )}
+          {track && track.layouts.length > 1 && owners && <span className="dim trk-from">From {owners}</span>}
         </div>
         <button type="button" className="btn sm" onClick={props.onChoose} aria-label="Change track">
           Change
@@ -79,14 +85,20 @@ export function TrackPanel(props: {
 export function CarPicks(props: {
   cars: EventCar[];
   catalogue: Car[];
+  /** The catalogue entry of each pick, in the same order. */
+  entries: (Car | undefined)[];
+  people: Person[];
   names: Record<string, string>;
   change: Change;
   onSkins: (carId: string) => void;
 }) {
   return (
     <ul className="picks">
-      {props.cars.map((pick) => {
-        const car = props.catalogue.find((c) => c.id === pick.carId);
+      {props.cars.map((pick, index) => {
+        const entry = props.entries[index];
+        // A version nobody has any more still shows the car's name and picture.
+        const car = entry ?? props.catalogue.find((c) => c.id === pick.carId);
+        const owners = entry ? nameList(ownerNames(entry.owners, props.people)) : '';
         const name = car?.name ?? props.names[pick.carId] ?? pick.carId;
         const chosen = pick.skins.filter(Boolean).length;
         const missing = !car && props.catalogue.length > 0;
@@ -102,6 +114,7 @@ export function CarPicks(props: {
                   {chosen ? `${chosen} of ${pick.count} skins chosen` : 'Choose skins'}
                 </button>
               )}
+              {owners && <span className="dim"> from {owners}</span>}
             </div>
             <span className="step" role="group" aria-label={`Number of ${name}`}>
               <button

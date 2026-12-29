@@ -5,6 +5,7 @@ using Vroomserv.Server.Catalogue;
 using Vroomserv.Server.Data;
 using Vroomserv.Server.Events;
 using Vroomserv.Server.Web;
+using Vroomserv.Shared;
 
 namespace Vroomserv.Server.Racing;
 
@@ -257,7 +258,7 @@ public class RaceManager(IAcServer acServer, AppOptions options, EventService ev
             var entries = JsonSerializer.Deserialize<AcEntries>(
                 await acServer.GetAsync("/JSON|-1", cancel), JsonSerializerOptions.Web)!;
             _drivers = (entries.Cars ?? []).Where(c => c.IsConnected)
-                .Select(c => new Driver(c.DriverName ?? "", catalogue.Data.Car(c.Model ?? "")?.Name ?? c.Model ?? ""))
+                .Select(c => new Driver(c.DriverName ?? "", CarEntry(c.Model ?? "")?.Name ?? c.Model ?? ""))
                 .ToList();
             _slots = info.Maxclients;
             var types = info.Sessiontypes ?? [];
@@ -288,12 +289,14 @@ public class RaceManager(IAcServer acServer, AppOptions options, EventService ev
         catch (ApiException) { }
 
         var data = catalogue.Data;
-        var cars = input.Cars.Select(pick => data.Car(pick.CarId) is { } c
-            ? new RaceCar(c.Id, c.Name, CatalogueStore.ThumbUrl(c.ThumbHash), c.SizeBytes, c.Original)
+        var cars = input.Cars.Select(pick => CarEntry(pick.CarId) is { } c
+            ? new RaceCar(c.Id, c.Name, CatalogueStore.ThumbUrl(c.Car!.ThumbHash), c.SizeBytes, c.Original)
             : new RaceCar(pick.CarId, pick.CarId, null, null, false)).ToList();
-        var track = data.Track(input.TrackId) is { } t
+        var shown = data.Find(ContentKind.Track, input.TrackId, input.TrackVersion, row.OwnerId)
+            ?? data.Find(ContentKind.Track, input.TrackId, null, row.OwnerId);
+        var track = shown is { } t
             ? new RaceTrack(t.Id, t.Name,
-                CatalogueStore.ThumbUrl(t.Layouts.FirstOrDefault(l => l.Id == input.LayoutId)?.PreviewHash),
+                CatalogueStore.ThumbUrl(t.Track!.Layouts.FirstOrDefault(l => l.Id == input.LayoutId)?.PreviewHash),
                 t.SizeBytes, t.Original)
             : new RaceTrack(input.TrackId, input.TrackId, null, null, false);
         var race = input.Sessions.Race;
@@ -306,6 +309,14 @@ public class RaceManager(IAcServer acServer, AppOptions options, EventService ev
             on ? $"acmanager://race/online/join?ip={host}&httpPort={options.RaceHttpPort}" : null,
             on ? $"{host}:{options.RaceHttpPort}" : null,
             input.Settings.GetValueOrDefault("SERVER.PASSWORD") is { Length: > 0 }, _message, _updatedAt);
+    }
+
+    /// <summary>The event's version of a car, or the default once nobody has that any more.</summary>
+    private Entry? CarEntry(string id)
+    {
+        var version = _input?.Cars.FirstOrDefault(c => string.Equals(c.CarId, id, StringComparison.OrdinalIgnoreCase))?.Version;
+        return catalogue.Data.Find(ContentKind.Car, id, version, _event?.OwnerId)
+            ?? catalogue.Data.Find(ContentKind.Car, id, null, _event?.OwnerId);
     }
 
     /// <summary>Tells browsers, when something other than the countdown changed or 10 s have passed.</summary>

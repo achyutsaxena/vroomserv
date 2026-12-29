@@ -1,7 +1,9 @@
-import { api } from '../api/index.ts';
+/** One mod. Without a version the server picks the default entry. */
+export const modUrl = (kind: 'car' | 'track', id: string, version?: string | null) =>
+  `/api/downloads/${kind}s/${encodeURIComponent(id)}${version ? `?version=${encodeURIComponent(version)}` : ''}`;
 
-export const downloadUrl = (kind: 'cars' | 'tracks' | 'events', id: string | number) =>
-  `/api/downloads/${kind}/${encodeURIComponent(id)}`;
+/** One person's part of an event's download plan. */
+export const partUrl = (eventId: number, userId: number) => `/api/downloads/events/${eventId}?from=${userId}`;
 
 const FRAME = 'download-frame';
 
@@ -9,7 +11,7 @@ const FRAME = 'download-frame';
  * A hidden frame takes the download so the app never navigates away. A file (an attachment) is streamed
  * to disk by the browser and never loads in the frame; only an error reply does, and its message is shown.
  */
-function openInFrame(url: string, onError: (message: string) => void) {
+export function startDownload(url: string, onError: (message: string) => void) {
   document.getElementById(`${FRAME}:${url}`)?.remove();
   const frame = document.createElement('iframe');
   frame.id = `${FRAME}:${url}`;
@@ -33,9 +35,3 @@ export function errorFromBody(text: string): string {
   return 'The download failed. Try again in a moment.';
 }
 
-/** Checks Vroom Helper first, then lets the browser stream the file. */
-export async function startDownload(url: string, onError: (message: string) => void): Promise<void> {
-  const status = await api.helperStatus();
-  if (!status.connected) throw new Error('Vroom Helper is off, so this cannot be downloaded now.');
-  openInFrame(url, onError);
-}

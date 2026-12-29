@@ -6,7 +6,7 @@ import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Plugin } from 'vite';
 import { WebSocketServer, type WebSocket } from 'ws';
-import type { EventInput, Me } from '../src/api/types.ts';
+import type { DownloadPlan, EventInput, Me, PlanItem, PlanPart } from '../src/api/types.ts';
 import {
   makeState, runningRace, schema, stoppedRace, summarise, usualInput,
   type MockEvent, type MockState, type MockUser,
@@ -38,12 +38,115 @@ class Fail {
 }
 
 const me = (u: MockUser): Me => ({ id: u.id, username: u.username, role: u.role, mustChangePassword: u.mustChange });
-const publicUser = ({ password: _password, mustChange: _mustChange, ...user }: MockUser) => user;
+
+/** Everyone's libraries together: only paired users count as owners. */
+function catalogue() {
+  const shared = <T extends { owners: number[] }>(list: T[]) =>
+    list
+      .map((entry) => ({ ...entry, owners: entry.owners.filter((id) => state.pcs[id]) }))
+      .filter((entry) => entry.owners.length > 0);
+  return { updatedAt: new Date().toISOString(), cars: shared(state.cars), tracks: shared(state.tracks) };
+}
+
+function counts(userId: number) {
+  const { cars, tracks } = catalogue();
+  return {
+    carCount: cars.filter((c) => c.owners.includes(userId)).length,
+    trackCount: tracks.filter((t) => t.owners.includes(userId)).length,
+  };
+}
+
+const connected = (userId: number) => Boolean(state.pcs[userId]?.connected);
+const anyOnline = (owners: number[]) => owners.some(connected);
+
+function status(userId: number) {
+  const pc = state.pcs[userId];
+  return {
+    paired: Boolean(pc),
+    connected: Boolean(pc?.connected),
+    updateNeeded: Boolean(pc?.updateNeeded),
+    filesLeft: pc?.filesLeft ?? 0,
+    catalogueUpdatedAt: pc?.updatedAt ?? null,
+    ...counts(userId),
+  };
+}
+
+const people = () =>
+  state.users
+    .filter((u) => state.pcs[u.id])
+    .map((u) => ({ userId: u.id, username: u.username, connected: connected(u.id), ...counts(u.id) }));
+
+const publicUser = ({ password: _password, mustChange: _mustChange, ...user }: MockUser) => ({
+  ...user,
+  sharing: state.pcs[user.id] ? { connected: connected(user.id), ...counts(user.id) } : null,
+});
+
+/** The track and cars of an event, with their catalogue entry when somebody has that version. */
+function contents(input: EventInput) {
+  const data = catalogue();
+  const one = <T extends { id: string; version: string; owners: number[]; name: string; original: boolean; sizeBytes: number }>(
+    kind: 'car' | 'track', list: T[], all: T[], id: string, version: string | null | undefined,
+  ) => ({
+    kind,
+    id,
+    version: version ?? '',
+    entry: list.find((e) => e.id === id && (version == null || e.version === version)),
+    others: list.filter((e) => e.id === id),
+    known: all.find((e) => e.id === id && (version == null || e.version === version)) ?? all.find((e) => e.id === id),
+  });
+  return [
+    one('track', data.tracks, state.tracks, input.trackId, input.trackVersion),
+    ...input.cars.map((c) => one('car', data.cars, state.cars, c.carId, c.version)),
+  ];
+}
+
+function plan(userId: number, input: EventInput): DownloadPlan {
+  const result: DownloadPlan = { parts: [], have: [], missing: [], original: [] };
+  let wanted: { item: PlanItem; owners: number[] }[] = [];
+  for (const c of contents(input)) {
+    const item = { kind: c.kind, id: c.id, version: c.version, name: c.known?.name ?? c.id, sizeBytes: c.known?.sizeBytes ?? 0 };
+    if (c.known?.original) result.original.push(item);
+    else if (!c.entry) result.missing.push(item);
+    else if (c.entry.owners.includes(userId)) result.have.push(item);
+    else wanted.push({ item, owners: c.entry.owners });
+  }
+  for (const online of [true, false]) {
+    for (;;) {
+      const best = state.users
+        .filter((u) => connected(u.id) === online)
+        .map((u) => ({ user: u, items: wanted.filter((w) => w.owners.includes(u.id)) }))
+        .sort((a, b) => b.items.length - a.items.length)[0];
+      if (!best?.items.length) break;
+      const items = best.items.map((w) => w.item);
+      const part: PlanPart = {
+        userId: best.user.id, username: best.user.username, online, items,
+        sizeBytes: items.reduce((sum, i) => sum + i.sizeBytes, 0),
+      };
+      result.parts.push(part);
+      wanted = wanted.filter((w) => !best.items.includes(w));
+    }
+  }
+  return result;
+}
 
 function canEdit(user: MockUser, e: MockEvent) {
   return user.role === 'admin' || e.ownerId === user.id;
 }
-const summaryFor = (user: MockUser, e: MockEvent) => ({ ...e.summary, canEdit: canEdit(user, e) });
+
+function summaryFor(user: MockUser, e: MockEvent) {
+  const items = contents(e.input);
+  return {
+    ...e.summary,
+    canEdit: canEdit(user, e),
+    outdated: items
+      .filter((c) => c.version && !c.entry)
+      .map((c) => ({ kind: c.kind, id: c.id, name: c.known?.name ?? c.id, changedBy: e.changedBy ?? null, hasNew: c.others.length > 0 })),
+    different: items
+      .filter((c) => c.entry && !c.entry.original && !c.entry.owners.includes(user.id) && c.others.some((o) => o.owners.includes(user.id)))
+      .map((c) => ({ kind: c.kind, id: c.id, name: c.entry!.name, version: c.version })),
+    downloadBytes: items.reduce((sum, c) => sum + (c.known && !c.known.original ? c.known.sizeBytes : 0), 0),
+  };
+}
 
 function detail(user: MockUser, e: MockEvent) {
   const carNames = Object.fromEntries(e.input.cars.map((c) => [c.carId, state.cars.find((x) => x.id === c.carId)?.name ?? c.carId]));
@@ -60,18 +163,49 @@ function temporaryPassword() {
   return `temp-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+/** As the server does, a missing version is the owner's own, otherwise the first. */
+function withVersions(input: EventInput, userId: number): EventInput {
+  const pick = <T extends { id: string; version: string; owners: number[] }>(list: T[], id: string) =>
+    (list.find((e) => e.id === id && e.owners.includes(userId)) ?? list.find((e) => e.id === id))?.version ?? null;
+  return {
+    ...input,
+    trackVersion: input.trackVersion ?? pick(state.tracks, input.trackId),
+    cars: input.cars.map((c) => ({ ...c, version: c.version ?? pick(state.cars, c.carId) })),
+  };
+}
+
+const helperChanged = () => {
+  push('helperChanged');
+  push('catalogueChanged');
+};
+
 function control(body: Record<string, unknown>) {
+  const userId = state.users.find((u) => u.username === String(body.user ?? 'Alex'))?.id ?? 1;
   switch (body.do) {
     case 'reset':
       state = makeState();
       break;
-    case 'helper':
-      state.helper = { ...state.helper, connected: body.connected === true, paired: body.paired !== false };
-      push('helperChanged', state.helper);
-      if (state.helper.connected) prepareWaiting();
+    // A PC pairs and sends its library.
+    case 'connect':
+      state.pcs[userId] = { connected: true, updateNeeded: false, filesLeft: 0, updatedAt: new Date().toISOString() };
+      helperChanged();
       break;
+    case 'helper': {
+      const pc = state.pcs[userId];
+      if (body.paired === false) delete state.pcs[userId];
+      else {
+        state.pcs[userId] = {
+          updatedAt: pc?.updatedAt ?? new Date().toISOString(),
+          connected: body.connected === true,
+          updateNeeded: body.updateNeeded === true,
+          filesLeft: Number(body.filesLeft ?? 0),
+        };
+      }
+      helperChanged();
+      break;
+    }
     case 'race': {
-      const event = state.events[0]!;
+      const event = state.events.find((e) => e.summary.id === 1)!;
       if (body.state === 'stopped') setRace(stoppedRace());
       else if (body.state === 'starting') setRace({ ...stoppedRace(), state: 'starting', event: event.summary });
       else if (body.state === 'crashed') setRace({ ...stoppedRace(), state: 'crashed', event: event.summary, message: 'The race server stopped: it could not read the track files.' });
@@ -85,10 +219,9 @@ function control(body: Record<string, unknown>) {
       state.failDownloads = true;
       break;
     case 'events': {
-      const spa = find(4).summary;
-      spa.state = 'preparing';
-      Object.assign(find(3).summary, { state: 'draft', problem: 'Vroom Helper could not read models_full.ini.' });
-      find(2).summary.note = 'Uses Silverstone GP, not Spa.';
+      find(4).summary.state = 'preparing';
+      Object.assign(find(5).summary, { state: 'draft', problem: 'The race files of Cupra Leon 2024 are not on the server.' });
+      find(6).summary.note = 'Uses the GP layout.';
       eventsChanged();
       break;
     }
@@ -98,16 +231,9 @@ function control(body: Record<string, unknown>) {
 const PREPARE_MS = 2500;
 let queue: Promise<void> = Promise.resolve();
 
-/** Gets an event ready in the background, one at a time, or marks it as waiting for the helper. */
+/** Gets an event ready in the background, one at a time. No helper is needed. */
 function prepare(event: MockEvent) {
-  event.summary.problem = null;
-  if (!state.helper.connected) {
-    event.summary.state = 'draft';
-    event.summary.waitingForHelper = true;
-    return eventsChanged();
-  }
-  event.summary.state = 'preparing';
-  event.summary.waitingForHelper = false;
+  Object.assign(event.summary, { problem: null, state: 'preparing', waitingForFiles: false });
   eventsChanged();
   queue = queue.then(
     () =>
@@ -121,7 +247,14 @@ function prepare(event: MockEvent) {
   );
 }
 
-const prepareWaiting = () => state.events.filter((e) => e.summary.waitingForHelper).forEach(prepare);
+function sendZip(res: ServerResponse, owners: number[], name: string) {
+  if (!owners.length) throw new Fail(404, 'Nobody shares that version.');
+  if (!anyOnline(owners)) throw new Fail(503, 'Everyone who has it is offline.', 'helperOff');
+  if (state.failDownloads) throw new Fail(502, 'Vroom Helper did not send the files.');
+  res.setHeader('Content-Type', 'application/zip');
+  res.setHeader('Content-Disposition', `attachment; filename="${name}.zip"`);
+  res.end('PK\x05\x06' + '\0'.repeat(18));
+}
 
 type Handler = (ctx: {
   user: MockUser; body: Record<string, unknown>; args: string[]; query: URLSearchParams; res: ServerResponse;
@@ -154,9 +287,10 @@ const routes: [string, RegExp, Handler][] = [
     return { temporaryPassword: user.password };
   }],
   ['DELETE', /^\/api\/users\/([^/]+)$/, ({ args }) => void (state.users = state.users.filter((u) => u.id !== Number(args[0])))],
-  ['GET', /^\/api\/catalogue$/, () => ({ updatedAt: new Date().toISOString(), cars: state.cars, tracks: state.tracks })],
-  ['GET', /^\/api\/catalogue\/cars\/([^/]+)\/skins$/, ({ args }) => {
-    const car = state.cars.find((c) => c.id === args[0]);
+  ['GET', /^\/api\/catalogue$/, () => catalogue()],
+  ['GET', /^\/api\/catalogue\/cars\/([^/]+)\/skins$/, ({ args, query }) => {
+    const version = query.get('version');
+    const car = state.cars.find((c) => c.id === args[0] && (!version || c.version === version));
     if (!car) throw new Fail(404, 'No such car.');
     return Array.from({ length: car.skinCount }, (_, i) => ({ id: `skin_${i}`, name: `Livery ${i + 1}`, thumbUrl: car.thumbUrl }));
   }],
@@ -165,7 +299,7 @@ const routes: [string, RegExp, Handler][] = [
   ['GET', /^\/api\/events\/new$/, () => usualInput()],
   ['GET', /^\/api\/events\/([^/]+)$/, ({ user, args }) => detail(user, find(args[0]!))],
   ['POST', /^\/api\/events$/, ({ user, body, query }) => {
-    const input = body as unknown as EventInput;
+    const input = withVersions(body as unknown as EventInput, user.id);
     const event: MockEvent = { input, ownerId: user.id, summary: summarise(state, nextId++, input, { ownerName: user.username }) };
     state.events.unshift(event);
     log(`${user.username} saved ${input.name}`);
@@ -176,7 +310,7 @@ const routes: [string, RegExp, Handler][] = [
   ['PUT', /^\/api\/events\/([^/]+)$/, ({ user, args, body, query }) => {
     const event = find(args[0]!);
     if (event.summary.running || event.summary.state === 'preparing') throw new Fail(409, 'Stop the race before changing this event.');
-    event.input = body as unknown as EventInput;
+    event.input = withVersions(body as unknown as EventInput, user.id);
     event.summary = summarise(state, event.summary.id, event.input, { ownerName: event.summary.ownerName, imported: event.summary.imported });
     if (query.get('prepare') === 'true') prepare(event);
     else eventsChanged();
@@ -219,18 +353,46 @@ const routes: [string, RegExp, Handler][] = [
     return state.race;
   }],
   ['GET', /^\/api\/activity$/, () => state.activity.slice(0, 50)],
-  ['GET', /^\/api\/helper\/status$/, () => state.helper],
-  ['POST', /^\/api\/helper\/pairing-code$/, () => ({ code: 'K7QM-42XD'.replace('-', ''), expiresAt: new Date(Date.now() + 600_000).toISOString() })],
-  ['POST', /^\/api\/helper\/disconnect$/, () => {
-    state.helper = { ...state.helper, connected: false, paired: false };
-    push('helperChanged', state.helper);
+  ['GET', /^\/api\/events\/([^/]+)\/downloads$/, ({ user, args }) => plan(user.id, find(args[0]!).input)],
+  ['POST', /^\/api\/events\/([^/]+)\/use-new-versions$/, ({ user, args }) => {
+    const event = find(args[0]!);
+    if (!canEdit(user, event)) throw new Fail(403, 'Only the owner or the admin can change this event.');
+    const newest = (id: string) => {
+      const same = state.cars.filter((c) => c.id === id);
+      return (same.find((c) => c.owners.includes(event.changedBy ?? 0)) ?? same[0])!.version;
+    };
+    event.input = {
+      ...event.input,
+      cars: event.input.cars.map((c) =>
+        state.cars.some((x) => x.id === c.carId && x.version === c.version) ? c : { ...c, version: newest(c.carId) },
+      ),
+    };
+    prepare(event);
+    return detail(user, event);
   }],
-  ['GET', /^\/api\/downloads\/(cars|tracks|events)\/([^/]+)$/, ({ args, res }) => {
-    if (!state.helper.connected) throw new Fail(503, 'Vroom Helper is off.', 'helperOff');
-    if (state.failDownloads) throw new Fail(502, 'Vroom Helper did not send the files.');
-    res.setHeader('Content-Type', 'application/zip');
-    res.setHeader('Content-Disposition', `attachment; filename="${args[1]}.zip"`);
-    res.end('PK\x05\x06' + '\0'.repeat(18));
+  ['GET', /^\/api\/helper\/status$/, ({ user }) => status(user.id)],
+  ['GET', /^\/api\/helper\/people$/, () => people()],
+  ['POST', /^\/api\/helper\/pairing-code$/, () => ({ code: 'K7QM4XPD', expiresAt: new Date(Date.now() + 600_000).toISOString() })],
+  ['POST', /^\/api\/helper\/disconnect$/, ({ user }) => {
+    delete state.pcs[user.id];
+    helperChanged();
+  }],
+  ['POST', /^\/api\/helper\/disconnect\/([^/]+)$/, ({ args }) => {
+    delete state.pcs[Number(args[0])];
+    helperChanged();
+  }],
+  ['GET', /^\/api\/race-server$/, () => ({ ready: true })],
+  ['GET', /^\/api\/downloads\/(cars|tracks)\/([^/]+)$/, ({ args, query, res }) => {
+    const list: { id: string; version: string; owners: number[] }[] = args[0] === 'cars' ? catalogue().cars : catalogue().tracks;
+    const version = query.get('version');
+    const entry = list.find((e) => e.id === args[1] && (!version || e.version === version));
+    sendZip(res, entry?.owners ?? [], args[1]!);
+  }],
+  ['GET', /^\/api\/downloads\/events\/([^/]+)$/, ({ user, args, query, res }) => {
+    const event = find(args[0]!);
+    const part = plan(user.id, event.input).parts.find((p) => p.userId === Number(query.get('from')));
+    if (!part) throw new Fail(409, 'What you need has changed. Try again.', 'planChanged');
+    sendZip(res, [part.userId], `${event.summary.name} from ${part.username}`);
   }],
 ];
 
