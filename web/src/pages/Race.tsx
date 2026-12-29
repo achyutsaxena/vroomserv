@@ -1,12 +1,11 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 import type { EventSummary, RaceStatus } from '../api/types.ts';
-import { DownloadLink } from '../components/DownloadLink.tsx';
-import { Dot, LoadError, Loading, Picture, Thumb } from '../components/ui.tsx';
+import { Plan } from '../components/Plan.tsx';
+import { Dot, LoadError, Loading, Picture } from '../components/ui.tsx';
 import { useRaceActions } from '../components/useRaceActions.tsx';
 import { formatDuration, remainingSeconds } from '../lib/countdown.ts';
 import { copyText } from '../lib/copy.ts';
-import { downloadUrl } from '../lib/download.ts';
 import { layoutPart, plural, sessionNames } from '../lib/format.ts';
 import { useApp } from '../state/app.tsx';
 
@@ -155,60 +154,11 @@ function Hero(props: { status: RaceStatus; receivedAt: number; actions: ReturnTy
   );
 }
 
-function Mods({ status }: { status: RaceStatus }) {
-  const { helper } = useApp();
-  const event = status.event;
-  const items = [
-    ...(status.track
-      ? [{
-          kind: 'tracks' as const,
-          item: status.track,
-          name: [status.track.name, layoutPart(status.track.name, event?.layoutName)].filter(Boolean).join(' '),
-          image: status.track.previewUrl,
-          what: 'Track',
-        }]
-      : []),
-    ...(status.cars ?? []).map((car) => ({
-      kind: 'cars' as const,
-      item: car,
-      name: car.name,
-      image: car.thumbUrl,
-      what: 'Car',
-    })),
-  ];
-  const anyMod = items.some((i) => !i.item.original);
-
+function Mods({ eventId }: { eventId: number }) {
   return (
     <section className="mods" aria-labelledby="mods-title">
-      <div className="row spread">
-        <h2 id="mods-title">Mods for this race</h2>
-        {event && anyMod && (
-          <DownloadLink className="btn sm" href={downloadUrl('events', event.id)} label="Download all mods for this race">
-            Download all
-          </DownloadLink>
-        )}
-      </div>
-      {!helper.data?.connected && anyMod && (
-        <p className="dim reason">Vroom Helper is off, so downloads are not available.</p>
-      )}
-      <ul className="list">
-        {items.map((i) => (
-          <li className="need" key={`${i.kind}-${i.item.id}`}>
-            <Thumb src={i.image} />
-            <div>
-              <h3>{i.name}</h3>
-              <span className="dim">{i.what}</span>
-            </div>
-            {i.item.original ? (
-              <span className="dim own">You need to own this</span>
-            ) : (
-              <DownloadLink className="tan" href={downloadUrl(i.kind, i.item.id)} label={`Download ${i.name}`}>
-                Download
-              </DownloadLink>
-            )}
-          </li>
-        ))}
-      </ul>
+      <h2 id="mods-title">Mods for this race</h2>
+      <Plan key={eventId} eventId={eventId} pictured />
     </section>
   );
 }
@@ -255,7 +205,7 @@ export function Race() {
   }
 
   const busy = status.state !== 'stopped';
-  const hasMods = busy && Boolean(status.track || status.cars?.length);
+  const hasMods = busy && Boolean(status.event);
   const ready = (events.data ?? [])
     .filter((e) => e.state === 'ready' && !e.running && !(busy && e.id === status.event?.id))
     .slice(0, hasMods ? 3 : 6);
@@ -264,7 +214,7 @@ export function Race() {
     <>
       <Hero status={status} receivedAt={race.receivedAt} actions={actions} />
       <div className={hasMods ? 'lower with-mods' : 'lower'}>
-        {hasMods && <Mods status={status} />}
+        {hasMods && <Mods eventId={status.event!.id} />}
         <section aria-labelledby="ready-title" className="ready-section">
           <div className="row spread">
             <h2 id="ready-title">Ready to start</h2>

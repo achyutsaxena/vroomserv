@@ -57,7 +57,7 @@ public class Notifier(IHubContext<AppHub> hub)
 {
     public Task EventsChanged() => hub.Clients.All.SendAsync("eventsChanged");
     public Task CatalogueChanged() => hub.Clients.All.SendAsync("catalogueChanged");
-    public Task HelperChanged(object status) => hub.Clients.All.SendAsync("helperChanged", status);
+    public Task HelperChanged() => hub.Clients.All.SendAsync("helperChanged");
     public Task RaceChanged(string connectionId, object status) =>
         hub.Clients.Client(connectionId).SendAsync("raceChanged", status);
 }

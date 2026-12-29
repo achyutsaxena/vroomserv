@@ -44,8 +44,7 @@ public class AccountTests
         await sam.Get("/api/users", HttpStatusCode.Forbidden);
         await sam.Post("/api/users", new { username = "eve" }, HttpStatusCode.Forbidden);
         await sam.Get("/api/activity", HttpStatusCode.Forbidden);
-        await sam.Post("/api/helper/pairing-code", null, HttpStatusCode.Forbidden);
-        await sam.Post("/api/helper/disconnect", null, HttpStatusCode.Forbidden);
+        await sam.Post("/api/helper/disconnect/1", null, HttpStatusCode.Forbidden);
 
         using var stranger = new Browser(app.Address);
         foreach (var url in new[] { "/api/events", "/api/race", "/api/catalogue", "/api/auth/me", "/api/downloads/cars/x" })

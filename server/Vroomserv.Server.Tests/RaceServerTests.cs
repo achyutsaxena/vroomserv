@@ -20,7 +20,7 @@ public class RaceServerTests
         helper.Http.PutAsync(HelperProtocol.RaceServerPath, new ByteArrayContent(bytes));
 
     private static async Task<bool> Ready(TestApp app) =>
-        (bool)(await app.Admin.Get("/api/helper/status"))!["raceServerReady"]!;
+        (bool)(await app.Admin.Get("/api/race-server"))!["ready"]!;
 
     [Fact]
     public async Task The_right_file_is_kept_used_and_not_asked_for_again()
@@ -62,7 +62,7 @@ public class RaceServerTests
     public async Task A_stranger_cannot_send_it()
     {
         await using var app = await Start();
-        using var stranger = new HttpClient { BaseAddress = app.Address };
+        using var stranger = FakeHelper.Client(app.Address);
         using var reply = await stranger.PutAsync(HelperProtocol.RaceServerPath, new ByteArrayContent(Program));
         Assert.Equal(HttpStatusCode.Unauthorized, reply.StatusCode);
         Assert.Null(app.Service<AppOptions>().RaceServerFile);

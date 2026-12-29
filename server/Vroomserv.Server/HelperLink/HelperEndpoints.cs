@@ -13,43 +13,40 @@ using Vroomserv.Shared;
 
 namespace Vroomserv.Server.HelperLink;
 
-/// <summary>The one pairing code that is currently valid.</summary>
+/// <summary>The pairing codes that are currently valid, one per user.</summary>
 public class PairingCodes
 {
-    private readonly object _lock = new();
-    private string? _code;
-    private DateTime _expires;
+    private readonly Dictionary<int, (string Code, DateTime Expires)> _codes = [];
 
-    public (string Code, DateTime ExpiresAt) Create()
+    public (string Code, DateTime ExpiresAt) Create(int userId) =>
+        Set(userId, RandomNumberGenerator.GetString("ABCDEFGHJKLMNPQRSTUVWXYZ23456789", 8));
+
+    /// <summary>Takes the code the server was started with, for the admin. A short one is ignored.</summary>
+    public void Seed(int adminId, string? code)
     {
-        lock (_lock)
-        {
-            _code = RandomNumberGenerator.GetString("ABCDEFGHJKLMNPQRSTUVWXYZ23456789", 8);
-            _expires = DateTime.UtcNow.AddMinutes(10);
-            return (_code, _expires);
-        }
+        if (code?.Trim() is { Length: >= 8 } given) Set(adminId, given);
     }
 
-    /// <summary>Takes the code the server was started with. A short one is ignored.</summary>
-    public void Seed(string? code)
+    private (string, DateTime) Set(int userId, string code)
     {
-        if (code?.Trim() is not { Length: >= 8 } given) return;
-        lock (_lock)
-        {
-            _code = given;
-            _expires = DateTime.UtcNow.AddMinutes(10);
-        }
+        var expires = DateTime.UtcNow.AddMinutes(10);
+        lock (_codes) _codes[userId] = (code, expires);
+        return (code, expires);
     }
 
-    /// <summary>A code works once.</summary>
-    public bool Use(string? code)
+    /// <summary>Whose code this is, or null. A code works once, typed with or without the gap the web page shows.</summary>
+    public int? Use(string? code)
     {
-        lock (_lock)
+        lock (_codes)
         {
-            if (_code is null || DateTime.UtcNow > _expires ||
-                !string.Equals(code?.Trim(), _code, StringComparison.OrdinalIgnoreCase)) return false;
-            _code = null;
-            return true;
+            foreach (var (user, valid) in _codes)
+            {
+                if (DateTime.UtcNow > valid.Expires ||
+                    !string.Equals(code?.Replace(" ", ""), valid.Code, StringComparison.OrdinalIgnoreCase)) continue;
+                _codes.Remove(user);
+                return user;
+            }
+            return null;
         }
     }
 }
@@ -69,38 +66,71 @@ public static class HelperEndpoints
 
     public static void MapHelperLink(this IEndpointRouteBuilder app)
     {
-        app.MapGet("/api/helper/status", (HelperConnection helper) => helper.StatusAsync()).RequireAuthorization();
-
-        var admin = app.MapGroup("/api/helper").RequireAuthorization(Auth.AdminPolicy);
-        admin.MapPost("/pairing-code", (PairingCodes codes) =>
+        var mine = app.MapGroup("/api/helper").RequireAuthorization();
+        mine.MapGet("/status", (HttpContext c, HelperConnection helper) => helper.StatusAsync(c.SignedInUser()!.Id));
+        mine.MapGet("/people", People);
+        mine.MapPost("/pairing-code", (HttpContext c, PairingCodes codes) =>
         {
-            var (code, expiresAt) = codes.Create();
+            var (code, expiresAt) = codes.Create(c.SignedInUser()!.Id);
             return new { code, expiresAt };
         });
-        admin.MapPost("/disconnect", async (HttpContext c, HelperConnection helper, ActivityLog activity) =>
+        mine.MapPost("/disconnect", async (HttpContext c, HelperConnection helper, ActivityLog activity) =>
         {
-            await helper.RevokeAsync();
-            await activity.AddAsync($"{c.SignedInUser()!.Username} disconnected Vroom Helper.");
+            var user = c.SignedInUser()!;
+            await helper.RevokeAsync(user.Id);
+            await activity.AddAsync($"{user.Username} disconnected their Vroom Helper.");
             return Results.NoContent();
         });
+        mine.MapPost("/disconnect/{userId:int}", async (int userId, HttpContext c, HelperConnection helper,
+            ActivityLog activity, IDbContextFactory<AppDb> dbs) =>
+        {
+            await using var db = await dbs.CreateDbContextAsync();
+            var user = await db.Users.FirstOrDefaultAsync(u => u.Id == userId)
+                ?? throw ApiException.NotFound("That account does not exist.");
+            await helper.RevokeAsync(userId);
+            await activity.AddAsync($"{c.SignedInUser()!.Username} disconnected the Vroom Helper of {user.Username}.");
+            return Results.NoContent();
+        }).RequireAuthorization(Auth.AdminPolicy);
+        app.MapGet("/api/race-server", (AppOptions options) => new { ready = options.RaceServerFile is not null })
+            .RequireAuthorization();
 
         app.MapPost(HelperProtocol.PairPath, Pair);
         // The size limit also applies to the unzipped body.
         app.MapPut(HelperProtocol.CataloguePath, PutCatalogue)
             .WithMetadata(new RequestSizeLimitAttribute(CatalogueStore.MaxCatalogueBytes));
         app.MapPut(HelperProtocol.ThumbsPath + "{hash}", PutThumb);
+        // Above the real limit, so that the store can say why.
+        app.MapPut(HelperProtocol.RaceFilesPath + "{version}", PutRaceFiles)
+            .WithMetadata(new RequestSizeLimitAttribute(2 * RaceFileStore.MaxItemBytes));
         // Above the real limit, so that PutRaceServer can say why.
         app.MapPut(HelperProtocol.RaceServerPath, PutRaceServer)
             .WithMetadata(new RequestSizeLimitAttribute(2 * MaxRaceServerBytes));
         app.MapPost(HelperProtocol.TransfersPath + "{transferId}", Upload);
         app.MapPost(HelperProtocol.TransfersPath + "{transferId}/error",
-            (string transferId, TransferError error, Transfers transfers) =>
+            (string transferId, TransferError error, HttpContext c, Transfers transfers) =>
             {
                 // The transfer may well be over already: a failed upload is aborted first and reported after.
                 var message = new string((error.Message ?? "").Where(c => !char.IsControl(c)).Take(300).ToArray());
-                transfers.Find(transferId)?.Report(message.Length > 0 ? message : "Vroom Helper could not send the files.");
+                if (transfers.Find(transferId) is { } transfer)
+                {
+                    if (transfer.UserId != c.HelperUser()) throw ApiException.NotFound("That transfer is over.");
+                    transfer.Report(message.Length > 0 ? message : "Vroom Helper could not send the files.");
+                }
                 return Results.NoContent();
             });
+    }
+
+    private static async Task<IResult> People(IDbContextFactory<AppDb> dbs, CatalogueStore catalogue,
+        HelperConnection helper)
+    {
+        await using var db = await dbs.CreateDbContextAsync();
+        var libraries = catalogue.Data.Libraries;
+        var users = await db.Users.OrderBy(u => u.Username).ToListAsync();
+        return Results.Ok(users.Where(u => libraries.ContainsKey(u.Id)).Select(u => new
+        {
+            userId = u.Id, username = u.Username, connected = helper.IsConnected(u.Id),
+            carCount = libraries[u.Id].Cars.Count, trackCount = libraries[u.Id].Tracks.Count,
+        }));
     }
 
     private static async Task<PairResponse> Pair(PairRequest request, HttpContext context, PairingCodes codes,
@@ -108,35 +138,51 @@ public static class HelperEndpoints
     {
         var key = "pair:" + context.Connection.RemoteIpAddress;
         throttle.Check(key, 5);
-        if (!codes.Use(request.Code))
+        await using var db = await dbs.CreateDbContextAsync();
+        var user = codes.Use(request.Code) is { } id ? await db.Users.FirstOrDefaultAsync(u => u.Id == id) : null;
+        if (user is null)
         {
             throttle.Fail(key);
             throw new ApiException(401, "That pairing code is wrong or has expired.");
         }
 
         var token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
-        await helper.RevokeAsync();   // an earlier pairing stops working
-        await using (var db = await dbs.CreateDbContextAsync())
-        {
-            db.HelperPairings.Add(new HelperPairing { TokenHash = HelperConnection.Hash(token) });
-            await db.SaveChangesAsync();
-        }
-        await activity.AddAsync("Vroom Helper was paired.");
+        // An earlier pairing of this user stops working. The library stays until the new PC sends its own.
+        await db.HelperPairings.Where(p => p.UserId == user.Id).ExecuteDeleteAsync();
+        db.HelperPairings.Add(new HelperPairing { UserId = user.Id, TokenHash = HelperConnection.Hash(token) });
+        await db.SaveChangesAsync();
+        helper.Drop(user.Id);
+        await activity.AddAsync($"{user.Username} paired Vroom Helper.");
         await helper.NotifyAsync();
         return new PairResponse(token);
     }
 
-    private static async Task<CatalogueUploadResult> PutCatalogue(CatalogueUpload upload, CatalogueStore store,
-        Notifier notifier, HelperConnection helper, PrepareSignal prepare, AppOptions options)
+    private static async Task<CatalogueUploadResult> PutCatalogue(CatalogueUpload upload, HttpContext context,
+        CatalogueStore store, RaceFileStore raceFiles, HelperConnection helper, AppOptions options)
     {
-        var missing = store.Replace(upload);
-        helper.CatalogueReceived();
-        prepare.Wake();   // events waiting for the helper can be prepared now
-        await notifier.CatalogueChanged();
-        await notifier.EventsChanged();
-        await helper.NotifyAsync();
+        var user = context.HelperUser();
+        var missing = store.Replace(user, upload);
+        // Disconnected or removed while this was arriving: the library must not come back.
+        if (await helper.UserOfAsync(context.Request.Headers[HelperProtocol.TokenHeader]) is null)
+        {
+            store.Remove(user);
+            throw new ApiException(401, "Vroom Helper is not paired.");
+        }
+        await helper.LibrariesChangedAsync();
         return new CatalogueUploadResult(missing,
-            options.RaceServerFile is null ? AppOptions.RaceServerName : null);
+            options.RaceServerFile is null ? AppOptions.RaceServerName : null,
+            store.Data.Libraries.TryGetValue(user, out var library) ? raceFiles.Missing(library) : []);
+    }
+
+    private static async Task<IResult> PutRaceFiles(string version, HttpContext context, RaceFileStore raceFiles,
+        PrepareSignal prepare, HelperConnection helper, CatalogueStore store)
+    {
+        var user = context.HelperUser();
+        await raceFiles.ReceiveAsync(user, version, context.Request.Body, context.RequestAborted);
+        prepare.Wake();
+        await helper.FileArrivedAsync(!store.Data.Libraries.TryGetValue(user, out var library) ||
+            raceFiles.Missing(library).Count == 0);
+        return Results.NoContent();
     }
 
     private static async Task<IResult> PutThumb(string hash, HttpContext context, AppOptions options)
@@ -202,7 +248,9 @@ public static class HelperEndpoints
 
     private static async Task<IResult> Upload(string transferId, HttpContext context, Transfers transfers)
     {
-        var transfer = transfers.Find(transferId) ?? throw ApiException.NotFound("That transfer is over.");
+        var transfer = transfers.Find(transferId);
+        if (transfer is null || transfer.UserId != context.HelperUser())
+            throw ApiException.NotFound("That transfer is over.");
 
         // Mods are several GB and a slow browser holds the upload back, so no size or speed limits here.
         var size = context.Features.Get<IHttpMaxRequestBodySizeFeature>();

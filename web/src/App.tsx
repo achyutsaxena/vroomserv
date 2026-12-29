@@ -10,6 +10,7 @@ import { Admin } from './pages/Admin.tsx';
 import { Create } from './pages/create/Create.tsx';
 import { Downloads } from './pages/Downloads.tsx';
 import { Events } from './pages/Events.tsx';
+import { Helper } from './pages/Helper.tsx';
 import { Race } from './pages/Race.tsx';
 import { ForcedPassword, SignIn } from './pages/SignIn.tsx';
 import { AppProvider, useApp } from './state/app.tsx';
@@ -27,6 +28,8 @@ const router = createBrowserRouter([
       { path: '/create', element: <Create key="new" /> },
       { path: '/create/:id', element: <Create key="edit" /> },
       { path: '/downloads', element: <Downloads /> },
+      { path: '/helper', element: <Helper /> },
+      { path: '/helper/connect', element: <Helper another /> },
       { path: '/admin', element: <AdminOnly /> },
       { path: '*', element: <Navigate to="/" replace /> },
     ],

@@ -1,70 +1,136 @@
 import { useMemo, useState } from 'react';
+import type { Person } from '../api/types.ts';
 import { DownloadLink } from '../components/DownloadLink.tsx';
+import { PersonFilter } from '../components/PersonFilter.tsx';
+import { Plan } from '../components/Plan.tsx';
 import { Empty, LoadError, Loading, Thumb } from '../components/ui.tsx';
 import { useIncremental } from '../components/useIncremental.ts';
-import { downloadUrl } from '../lib/download.ts';
-import { formatBytes, joinWords, plural } from '../lib/format.ts';
+import { modUrl } from '../lib/download.ts';
+import { formatBytes } from '../lib/format.ts';
+import {
+  anyOnline, entryKey, nameList, ownerNames, ownership, severalVersions, versionLabel, type Entry, type Ownership,
+} from '../lib/library.ts';
 import { useApp } from '../state/app.tsx';
 
 function CurrentRace() {
-  const { race, helper } = useApp();
+  const { race } = useApp();
   const status = race.data;
   const event = status?.event;
   if (!status || !event || status.state === 'stopped') return null;
 
-  const tracks = status.track && !status.track.original ? 1 : 0;
-  const cars = (status.cars ?? []).filter((c) => !c.original).length;
-  const what = joinWords([
-    ...(tracks ? [plural(tracks, 'track')] : []),
-    ...(cars ? [plural(cars, 'car')] : []),
-  ]);
-  const size = formatBytes(event.downloadBytes);
-
   return (
     <div className="box current">
       <p className="tan">For the current race</p>
-      <h2>
-        {event.name}
-        {size && <span className="phone-only">, {size}</span>}
-      </h2>
-      {what ? (
-        <>
-          <p className="dim wide-only">{[what, size].filter(Boolean).join(', ')}</p>
-          <DownloadLink className="btn go wide" href={downloadUrl('events', event.id)} label="Download all mods for this race">
-            Download all
-          </DownloadLink>
-          {!helper.data?.connected && <p className="dim reason">Vroom Helper is off.</p>}
-        </>
-      ) : (
-        <p className="dim">This race only uses original content.</p>
-      )}
+      <h2>{event.name}</h2>
+      <Plan key={event.id} eventId={event.id} />
     </div>
   );
 }
 
+interface Item extends Entry {
+  name: string;
+  original: boolean;
+  sizeBytes: number;
+  image?: string | null;
+  text: string;
+}
+
+function Row(props: { kind: 'car' | 'track'; item: Item; label: string; own: Ownership; people: Person[] }) {
+  const { item, own } = props;
+  const names = ownerNames(item.owners, props.people);
+  const offline = props.people.length > 0 && !anyOnline(item.owners, props.people);
+  const size = formatBytes(item.sizeBytes);
+
+  return (
+    <li className="need">
+      <Thumb src={item.image} />
+      <div>
+        <h3>
+          {item.name}
+          {props.label && <em className="ver">{props.label}</em>}
+        </h3>
+        <span className="dim">
+          {item.original ? (
+            <>
+              <span className="wide-only">Original game or DLC</span>
+              <span className="phone-only">You need to own this</span>
+            </>
+          ) : (
+            <>
+              {size}
+              {names.length > 0 && (
+                <>
+                  <span className="wide-only">, from {nameList(names)}</span>
+                  <span className="phone-only">
+                    , {names.length === 1 ? `from ${names[0]}` : names.length > 3 ? nameList(names) : names.join(', ')}
+                  </span>
+                </>
+              )}
+            </>
+          )}
+        </span>
+        {!item.original && own === 'different' && (
+          <span className="tan phone-only other-version">You have a different version</span>
+        )}
+      </div>
+      {item.original ? (
+        <span className="dim wide-only">You need to own this</span>
+      ) : own === 'have' ? (
+        <span className="ok">You have this</span>
+      ) : (
+        <>
+          {own === 'different' && <span className="tan small wide-only">You have a different version</span>}
+          {offline ? (
+            <span className="dim">
+              <span className="wide-only">
+                {nameList(names)} {names.length === 1 ? 'is' : 'are'} offline
+              </span>
+              <span className="phone-only">Offline</span>
+            </span>
+          ) : (
+            <DownloadLink
+              className="get"
+              href={modUrl(props.kind, item.id, item.version)}
+              label={`Download ${item.name}${props.label ? `, ${props.label}` : ''}`}
+            >
+              Download
+            </DownloadLink>
+          )}
+        </>
+      )}
+    </li>
+  );
+}
+
 export function Downloads() {
-  const { catalogue, helper } = useApp();
+  const { catalogue, people, me } = useApp();
   const [kind, setKind] = useState<'cars' | 'tracks'>('cars');
   const [search, setSearch] = useState('');
+  const [person, setPerson] = useState<number | null>(null);
   const data = catalogue.data;
+  const persons = people.data ?? [];
 
-  const items = useMemo(() => {
-    const words = search.trim().toLowerCase();
-    const all =
+  const all = useMemo<Item[]>(
+    () =>
       kind === 'cars'
         ? (data?.cars ?? []).map((c) => ({ ...c, image: c.thumbUrl, text: `${c.name} ${c.brand ?? ''}` }))
-        : (data?.tracks ?? []).map((t) => ({ ...t, image: t.layouts[0]?.previewUrl, text: t.name }));
+        : (data?.tracks ?? []).map((t) => ({ ...t, image: t.layouts[0]?.previewUrl, text: t.name })),
+    [data, kind],
+  );
+  const several = useMemo(() => severalVersions(all), [all]);
+  const items = useMemo(() => {
+    const words = search.trim().toLowerCase();
     return all
-      .filter((i) => !words || i.text.toLowerCase().includes(words))
+      .filter((i) => (!words || i.text.toLowerCase().includes(words)) && (person === null || i.owners.includes(person)))
       .sort(
         (a, b) =>
           Number(a.original) - Number(b.original) ||
           (a.original ? 0 : b.sizeBytes - a.sizeBytes) ||
           a.name.localeCompare(b.name),
       );
-  }, [data, kind, search]);
+  }, [all, search, person]);
 
-  const list = useIncremental(items, `${kind}:${search}`);
+  const list = useIncremental(items, `${kind}:${search}:${person}`);
 
   return (
     <div className="pg downloads">
@@ -88,10 +154,8 @@ export function Downloads() {
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
+            <PersonFilter value={person} onChange={setPerson} kind={kind} />
           </div>
-          {!helper.data?.connected && (
-            <p className="dim reason">Vroom Helper is off, so downloads are not available. You can still look through the list.</p>
-          )}
           {!data ? (
             catalogue.error ? (
               <LoadError message={catalogue.error} retry={() => void catalogue.reload()} />
@@ -105,29 +169,14 @@ export function Downloads() {
           ) : (
             <ul className="list download-list">
               {list.visible.map((i) => (
-                <li className="need" key={i.id}>
-                  <Thumb src={i.image} />
-                  <div>
-                    <h3>{i.name}</h3>
-                    <span className="dim">
-                      {i.original ? (
-                        <>
-                          <span className="wide-only">Original game or DLC</span>
-                          <span className="phone-only">You need to own this</span>
-                        </>
-                      ) : (
-                        formatBytes(i.sizeBytes)
-                      )}
-                    </span>
-                  </div>
-                  {i.original ? (
-                    <span className="dim wide-only">You need to own this</span>
-                  ) : (
-                    <DownloadLink className="get" href={downloadUrl(kind, i.id)} label={`Download ${i.name}`}>
-                      Download
-                    </DownloadLink>
-                  )}
-                </li>
+                <Row
+                  key={entryKey(i)}
+                  kind={kind === 'cars' ? 'car' : 'track'}
+                  item={i}
+                  label={versionLabel(i, several, persons)}
+                  own={ownership(i, all, me.id)}
+                  people={persons}
+                />
               ))}
             </ul>
           )}

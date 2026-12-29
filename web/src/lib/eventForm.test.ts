@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { Car, EventInput, Track } from '../api/types.ts';
-import { addCar, changedSettings, maxSlots, normaliseTime, setCount, slotCount, toEventInput, trimSkins, validate } from './eventForm.ts';
+import {
+  addCar, changedSettings, maxSlots, normaliseTime, replacesVersion, setCount, slotCount, toEventInput,
+  trimSkins, validate,
+} from './eventForm.ts';
 import { defaultWeather } from './weather.ts';
 
 const input = (): EventInput => ({
@@ -21,15 +24,29 @@ const input = (): EventInput => ({
 });
 
 const tracks: Track[] = [
-  { id: 'atlanta', name: 'Road Atlanta', original: false, sizeBytes: 1, layouts: [{ id: 'gp', name: 'Grand Prix', pitboxes: 6 }] },
+  { id: 'atlanta', version: 't', owners: [1], name: 'Road Atlanta', original: false, sizeBytes: 1, layouts: [{ id: 'gp', name: 'Grand Prix', pitboxes: 6 }] },
 ];
-const cars: Car[] = [{ id: 'auriel', name: 'Auriel', original: false, sizeBytes: 1, skinCount: 8 }];
+const cars: Car[] = [{ id: 'auriel', version: 'a', owners: [1], name: 'Auriel', original: false, sizeBytes: 1, skinCount: 8 }];
 
 describe('slots', () => {
   it('adds one car, then more of the same car', () => {
     const once = addCar({ ...input(), cars: [] }, 'auriel');
     expect(once.cars).toEqual([{ carId: 'auriel', count: 1, skins: [] }]);
     expect(slotCount(addCar(once, 'auriel').cars)).toBe(2);
+  });
+
+  it('keeps one version of a car: choosing the other replaces it, with the same number', () => {
+    const start = { ...input(), cars: [{ carId: 'auriel', version: 'a', count: 3, skins: ['x'] }] };
+    expect(replacesVersion(start, 'auriel', 'b')).toBe(true);
+    expect(addCar(start, 'auriel', 'b').cars).toEqual([{ carId: 'auriel', version: 'b', count: 3, skins: [] }]);
+    expect(replacesVersion(start, 'auriel', 'a')).toBe(false);
+    expect(addCar(start, 'auriel', 'a').cars[0]).toMatchObject({ version: 'a', count: 4, skins: ['x'] });
+  });
+
+  it('fills in the version of a car that had none', () => {
+    const start = { ...input(), cars: [{ carId: 'auriel', version: null, count: 1, skins: [] }] };
+    expect(replacesVersion(start, 'auriel', 'b')).toBe(false);
+    expect(addCar(start, 'auriel', 'b').cars[0]).toMatchObject({ version: 'b', count: 2 });
   });
 
   it('removes the car at zero and drops skins beyond the count', () => {
@@ -51,6 +68,13 @@ describe('form to EventInput', () => {
     const body = toEventInput(form);
     expect(body.name).toBe('Night race');
     expect(body.cars[0]?.skins).toEqual(['', 'b']);
+  });
+
+  it('sends no version where the race files are not known yet', () => {
+    const form = { ...input(), trackVersion: '', cars: [{ carId: 'auriel', version: '', count: 1, skins: [] }] };
+    const body = toEventInput(form);
+    expect(body.trackVersion).toBeNull();
+    expect(body.cars[0]).toEqual({ carId: 'auriel', count: 1, skins: [] });
   });
 
   it('cuts seconds off the time of day', () => {

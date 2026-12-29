@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 using Vroomserv.Server.Catalogue;
+using Vroomserv.Shared;
 
 namespace Vroomserv.Server.Events;
 
@@ -148,7 +149,7 @@ public static partial class EventIni
     }
 
     /// <summary>One [CAR_n] per slot. Slots without a chosen skin get different skins of that car.</summary>
-    public static IniFile Entries(EventInput input, CatalogueData catalogue)
+    public static IniFile Entries(EventInput input, CatalogueData catalogue, int? ownerId)
     {
         var ini = new IniFile();
         var slot = 0;
@@ -156,7 +157,9 @@ public static partial class EventIni
         {
             var chosen = Enumerable.Range(0, pick.Count)
                 .Select(i => pick.Skins is not null && i < pick.Skins.Count ? pick.Skins[i] ?? "" : "").ToList();
-            var all = catalogue.Car(pick.CarId)?.Skins.Select(s => s.Id).ToList() ?? [];
+            var entry = catalogue.Find(ContentKind.Car, pick.CarId, pick.Version, ownerId)
+                ?? catalogue.Find(ContentKind.Car, pick.CarId, null, ownerId);
+            var all = entry?.Car!.Skins.Select(s => s.Id).ToList() ?? [];
             var free = all.Except(chosen).ToList();
             if (free.Count == 0) free = all;
             var next = 0;

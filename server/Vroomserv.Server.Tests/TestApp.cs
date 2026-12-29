@@ -65,7 +65,7 @@ public class TestApp : IAsyncDisposable
     private RaceServerHash? _raceServer;
 
     public static async Task<TestApp> Start(string? importPath = null, Dictionary<string, string?>? config = null,
-        bool realAcServer = false, RaceServerHash? raceServer = null)
+        bool realAcServer = false, RaceServerHash? raceServer = null, Func<string, Task>? before = null)
     {
         var test = new TestApp { _realAcServer = realAcServer, _raceServer = raceServer };
         test._config = new()
@@ -78,6 +78,8 @@ public class TestApp : IAsyncDisposable
             ["Logging:LogLevel:Default"] = "Warning",
         };
         foreach (var (key, value) in config ?? []) test._config[key] = value;
+        Directory.CreateDirectory(test.DataPath);
+        if (before is not null) await before(test.DataPath);
         await test.Boot();
 
         await test.Admin.Post("/api/auth/login", new { username = "admin", password = SetupPassword });

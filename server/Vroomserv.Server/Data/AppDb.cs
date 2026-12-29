@@ -25,8 +25,8 @@ public class EventRow
     public int? OwnerId { get; set; }
     public User? Owner { get; set; }
     public EventState State { get; set; }
-    /// <summary>To be made ready as soon as Vroom Helper is there.</summary>
-    public bool WaitingForHelper { get; set; }
+    /// <summary>To be made ready as soon as the first upload of its race files has arrived.</summary>
+    public bool WaitingForFiles { get; set; }
     /// <summary>Why the last get-ready failed.</summary>
     public string? Problem { get; set; }
     public string? Note { get; set; }
@@ -55,10 +55,11 @@ public class ActivityEntry
     public required string Text { get; set; }
 }
 
-/// <summary>The one paired Vroom Helper. Only a hash of its token is kept.</summary>
+/// <summary>A user's paired Vroom Helper, one at most. Only a hash of its token is kept.</summary>
 public class HelperPairing
 {
     public int Id { get; set; }
+    public int UserId { get; set; }
     public required string TokenHash { get; set; }
 }
 
@@ -77,6 +78,9 @@ public class AppDb(DbContextOptions<AppDb> options) : DbContext(options)
         // Events of a removed user stay.
         model.Entity<EventRow>().HasOne(e => e.Owner).WithMany().HasForeignKey(e => e.OwnerId)
             .OnDelete(DeleteBehavior.SetNull);
+        model.Entity<HelperPairing>().HasOne<User>().WithMany().HasForeignKey(p => p.UserId)
+            .OnDelete(DeleteBehavior.Cascade);
+        model.Entity<HelperPairing>().HasIndex(p => p.UserId).IsUnique();
         model.Entity<ImportedFolder>().HasIndex(f => f.Name).IsUnique();
     }
 }

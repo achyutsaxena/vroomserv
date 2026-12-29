@@ -7,25 +7,25 @@ Run Assetto Corsa race servers from a web page. Pick a track, drag in some cars,
 - **Create events by drag and drop**, with cars, skins, sessions, weather and the other server settings.
 - **Start and stop races from any device**, including a phone. One race runs at a time.
 - **Join with one click** through Content Manager.
-- **Share mods.** Friends download the cars and tracks they are missing, straight from your PC. Content sold with the game or its DLC is never shared.
-- **Accounts** for your group, so you can see who started or stopped what.
+- **Share mods.** Anyone in the group can share the cars and tracks on their own PC. An event can mix everyone's, and users download the mods they are missing.
+- **Accounts** for users, so you can see who started or stopped what.
 
 ## How it works
 
 There are two parts:
 
 - **The server** has the web page and runs the races. It can be a Linux or Windows machine.
-- **Vroom Helper** is a small Windows app for the PC that has Assetto Corsa installed. It finds your game folder, or you choose it, and shows your cars and tracks to the server. It never changes your game files.
+- **Vroom Helper** is a small Windows app for a PC that has Assetto Corsa installed. It finds the game folder, or you choose it, and shares the cars and tracks in it with the group. It never changes your game files.
 
-Vroom Helper only needs to be open when someone creates an event or downloads mods. Events that are ready can be started and joined without it.
+At least one person needs Vroom Helper, so there are cars and tracks to choose from. For everyone else it is optional: without it they can still create events, download mods and join races.
 
 ## Ways to run it
 
-| | Best for |
-|---|---|
+|                       | Best for                                                             |
+| --------------------- | -------------------------------------------------------------------- |
 | **1. Docker Compose** | A home server or NAS, with any container manager or the command line |
-| **2. Windows** | Your gaming PC or another Windows PC, without Docker |
-| **3. Linux program** | A Linux server without Docker |
+| **2. Windows**        | Your gaming PC or another Windows PC, without Docker                 |
+| **3. Linux program**  | A Linux server without Docker                                        |
 
 Downloads are on the [releases page](https://github.com/achyutsaxena/vroomserv/releases). With 1 and 3 you also need Vroom Helper on the PC that has Assetto Corsa: it is in the Windows download.
 
@@ -42,10 +42,10 @@ services:
       Vroomserv__AdminName: admin
       Vroomserv__SetupPassword: change-me
     ports:
-      - "8100:8100"      # web page
-      - "9600:9600/tcp"  # race
-      - "9600:9600/udp"  # race
-      - "8081:8081"      # race details for Content Manager
+      - '8100:8100' # web page
+      - '9600:9600/tcp' # race
+      - '9600:9600/udp' # race
+      - '8081:8081' # race details for Content Manager
     volumes:
       - data:/data
 volumes:
@@ -82,24 +82,60 @@ If you use **Run the server on this PC** on the PC that has Assetto Corsa, Vroom
 
 1. Open `http://<your server>:8100` and sign in with the admin name and first password. You are asked to choose a new one.
 2. On the PC with Assetto Corsa, download and unzip `vroomserv-windows-x64.zip` and open **Vroom Helper**. It finds the game folder, or you choose it.
-3. In the web page, open **Admin** and get a pairing code. Type the server address and the code into Vroom Helper.
+3. In the web page, press **Share your cars** at the top right to get a pairing code. Type the server address and the code into Vroom Helper.
 4. Vroom Helper sends your cars, tracks and the race server program from your own copy of the game.
 5. Create an event and start it.
+6. To let friends in, open **Admin** and make an account for each of them.
+
+## Sharing mods with Vroom Helper
+
+Everyone with an account can share the cars and tracks on their own PC. Together they make one list, and an event can use anything in it.
+
+### Share your cars and tracks
+
+1. On the Windows PC that has Assetto Corsa, sign in to the web page and press **Share your cars** at the top right.
+2. Press **Get Vroom Helper**, unzip the download and open `VroomHelper.exe`.
+3. Type the server address and the code from the page into Vroom Helper. A code works once, for 10 minutes.
+
+Your cars and tracks then appear in the list for everyone, and **Share your cars** becomes **My Vroom Helper**. Each account can connect one PC; connecting another replaces it.
+
+### What is shared
+
+- **Mods:** every car and track mod in your game folder. Others can use them in events and download them from your PC.
+- **Content sold with the game or its DLC:** it can be used in events, but never downloaded. Players need to own it.
+
+### When Vroom Helper needs to be open
+
+|                                | Does someone's Vroom Helper need to be open?      |
+| ------------------------------ | ------------------------------------------------- |
+| Create, start or join an event | No. The server keeps the small files a race needs |
+| Download a mod                 | Yes, on the PC of someone who shares that mod     |
+
+The first time you connect, keep it open until **My Vroom Helper** no longer says that files are still to arrive.
+
+To stop sharing, press **Disconnect** on the **My Vroom Helper** page. Your cars and tracks leave the list, and events that are ready keep working.
+
+### Download the mods you are missing
+
+While a race is running, the **Race** and **Downloads** pages show which mods it needs and who has them. Download the zip, drag it into Content Manager and install it. If the mods are on several PCs, there is one zip per person. **Downloads** also lists every car and track, so you can get single mods at any time.
+
+If two people have different versions of the same mod, the list shows both. Everyone in a race needs the version the event uses, so download it from here if yours is different.
 
 ## Your own logo
 
 Name your logo `logo.png` (a PNG, up to 1 MB) and put it in the server's data folder. Then refresh the web page, and it replaces the name. To go back, delete the file.
 
-| | Where to put `logo.png` |
-|---|---|
+|                    | Where to put `logo.png`                                                                                                                     |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Docker Compose** | Run `docker cp logo.png vroomserv:/data/`. If you changed the compose file to keep the data in a folder of your own, put it in that folder. |
-| **Windows** | `%LOCALAPPDATA%\VroomHelper\server`, on the PC that runs the server. Paste that into the File Explorer address bar to open it. |
-| **Linux program** | The folder you set as `Vroomserv__DataPath`, for example `~/vroomserv` |
-
+| **Windows**        | `%LOCALAPPDATA%\VroomHelper\server`, on the PC that runs the server. Paste that into the File Explorer address bar to open it.              |
+| **Linux program**  | The folder you set as `Vroomserv__DataPath`, for example `~/vroomserv`                                                                      |
 
 ## Updating
 
 Your events and accounts are kept. A running race stops during an update.
+
+**Updating from 1.0.0:** everyone who uses Vroom Helper needs the new one too, because the server refuses the old one.
 
 - **Docker Compose:** run `docker compose pull` and then `docker compose up -d`, or pull the image again and redeploy in your container manager.
 - **Windows:** quit Vroom Helper, then replace its folder with the new download.

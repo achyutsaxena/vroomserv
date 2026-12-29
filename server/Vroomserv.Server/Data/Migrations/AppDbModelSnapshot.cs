@@ -76,7 +76,7 @@ namespace Vroomserv.Server.Data.Migrations
                     b.Property<int>("State")
                         .HasColumnType("INTEGER");
 
-                    b.Property<bool>("WaitingForHelper")
+                    b.Property<bool>("WaitingForFiles")
                         .HasColumnType("INTEGER");
 
                     b.HasKey("Id");
@@ -96,7 +96,13 @@ namespace Vroomserv.Server.Data.Migrations
                         .IsRequired()
                         .HasColumnType("TEXT");
 
+                    b.Property<int>("UserId")
+                        .HasColumnType("INTEGER");
+
                     b.HasKey("Id");
+
+                    b.HasIndex("UserId")
+                        .IsUnique();
 
                     b.ToTable("HelperPairings");
                 });
@@ -163,6 +169,15 @@ namespace Vroomserv.Server.Data.Migrations
                         .OnDelete(DeleteBehavior.SetNull);
 
                     b.Navigation("Owner");
+                });
+
+            modelBuilder.Entity("Vroomserv.Server.Data.HelperPairing", b =>
+                {
+                    b.HasOne("Vroomserv.Server.Data.User", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 #pragma warning restore 612, 618
         }

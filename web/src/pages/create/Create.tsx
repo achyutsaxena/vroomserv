@@ -6,12 +6,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useBlocker, useNavigate, useParams } from 'react-router';
 import { errorMessage } from '../../api/client.ts';
 import { api } from '../../api/index.ts';
-import type { EventDetail, EventInput, SettingGroup } from '../../api/types.ts';
+import type { Car, EventDetail, EventInput, SettingGroup, Track } from '../../api/types.ts';
 import { Confirm, Dialog } from '../../components/Dialog.tsx';
 import { LoadError, Loading } from '../../components/ui.tsx';
 import { useMediaQuery } from '../../components/useMediaQuery.ts';
-import { addCar, changedSettings, savedContent, toEventInput, validate } from '../../lib/eventForm.ts';
+import {
+  addCar, changedSettings, replacesVersion, savedContent, toEventInput, validate,
+} from '../../lib/eventForm.ts';
 import { plural } from '../../lib/format.ts';
+import {
+  anyOnline, entryKey, findEntry, nameList, offlineNote, ownerNames, severalVersions, versionLabel,
+} from '../../lib/library.ts';
 import { defaultWeather } from '../../lib/weather.ts';
 import { useApp } from '../../state/app.tsx';
 import { Advanced } from './Advanced.tsx';
@@ -66,7 +71,7 @@ export function Create() {
 }
 
 function Editor({ eventId, loaded }: { eventId?: number; loaded: Loaded }) {
-  const { catalogue, helper, events, notify } = useApp();
+  const { catalogue, people, me, events, notify } = useApp();
   const navigate = useNavigate();
   const { usual, schema, detail } = loaded;
   const [form, setForm] = useState(loaded.input);
@@ -84,15 +89,36 @@ function Editor({ eventId, loaded }: { eventId?: number; loaded: Loaded }) {
 
   const cars = useMemo(() => catalogue.data?.cars ?? [], [catalogue.data]);
   const tracks = useMemo(() => catalogue.data?.tracks ?? [], [catalogue.data]);
-  const track = tracks.find((t) => t.id === form.trackId);
+  const persons = people.data ?? [];
+  // The entry a saved id and version stand for. A version nobody has any more has none.
+  const track = findEntry(tracks, form.trackId, form.trackVersion, me.id);
+  const picked = form.cars.map((c) => findEntry(cars, c.carId, c.version, me.id));
+  const formRef = useRef(form);
+  formRef.current = form;
 
   const errors = submitted ? validate(form, tracks, cars, schema, detail) : {};
   const dirty = JSON.stringify(form) !== baseline;
-  const helperOff = !helper.data?.connected;
   const { slots } = savedContent(form, detail);
   const changed = changedSettings(form, usual, schema);
-  const counts = useMemo(() => Object.fromEntries(form.cars.map((c) => [c.carId, c.count])), [form.cars]);
+  const counts = useMemo(
+    () =>
+      Object.fromEntries(
+        form.cars.flatMap((c) => {
+          const entry = findEntry(cars, c.carId, c.version, me.id);
+          return entry ? [[entryKey(entry), c.count]] : [];
+        }),
+      ),
+    [form.cars, cars, me.id],
+  );
   const skinCar = form.cars.find((c) => c.carId === skinsFor);
+
+  const away = offlineNote(
+    [
+      ...(track && !track.original ? [{ label: track.name, owners: track.owners }] : []),
+      ...picked.flatMap((c) => (c && !c.original ? [{ label: c.brand || c.name, owners: c.owners }] : [])),
+    ],
+    persons,
+  );
 
   const blocker = useBlocker(useCallback(() => dirty && !allowLeave.current, [dirty]));
   useEffect(() => {
@@ -103,11 +129,30 @@ function Editor({ eventId, loaded }: { eventId?: number; loaded: Loaded }) {
   }, [dirty]);
 
   const change = useCallback((update: (f: EventInput) => EventInput) => setForm(update), []);
-  const onAddCar = useCallback((carId: string) => setForm((f) => addCar(f, carId)), []);
-  const onAddTrack = useCallback((trackId: string, layoutId: string) => {
-    setForm((f) => ({ ...f, trackId, layoutId }));
-    setLibrary(false);
-  }, []);
+  // Says so when the chosen version takes the place of another one of the same id.
+  const sayReplaced = useCallback(
+    (entry: Car | Track, list: (Car | Track)[]) => {
+      const label = versionLabel(entry, severalVersions(list), people.data ?? []) || 'the new version';
+      notify(`An event can hold one version of each. Now using ${label} of ${entry.name}.`);
+    },
+    [notify, people.data],
+  );
+  const onAddCar = useCallback(
+    (car: Car) => {
+      if (replacesVersion(formRef.current, car.id, car.version)) sayReplaced(car, cars);
+      setForm((f) => addCar(f, car.id, car.version));
+    },
+    [cars, sayReplaced],
+  );
+  const onAddTrack = useCallback(
+    (chosen: Track, layoutId: string) => {
+      const { trackId, trackVersion } = formRef.current;
+      if (trackId === chosen.id && trackVersion != null && trackVersion !== chosen.version) sayReplaced(chosen, tracks);
+      setForm((f) => ({ ...f, trackId: chosen.id, trackVersion: chosen.version, layoutId }));
+      setLibrary(false);
+    },
+    [tracks, sayReplaced],
+  );
 
   const sensors = useSensors(
     useSensor(MouseSensor, { activationConstraint: { distance: 8 } }),
@@ -117,10 +162,11 @@ function Editor({ eventId, loaded }: { eventId?: number; loaded: Loaded }) {
   function dropped(event: DragEndEvent) {
     setDragging(undefined);
     if (event.over?.id !== 'sheet') return;
-    const [kind, ...rest] = String(event.active.id).split(':');
-    const itemId = rest.join(':');
-    if (kind === 'car') onAddCar(itemId);
-    else onAddTrack(itemId, tracks.find((t) => t.id === itemId)?.layouts[0]?.id ?? '');
+    const id = String(event.active.id);
+    const car = cars.find((c) => `car:${entryKey(c)}` === id);
+    const dropTrack = tracks.find((t) => `track:${entryKey(t)}` === id);
+    if (car) onAddCar(car);
+    else if (dropTrack) onAddTrack(dropTrack, dropTrack.layouts[0]?.id ?? '');
   }
 
   function openLibrary(which: LibraryTab) {
@@ -165,14 +211,18 @@ function Editor({ eventId, loaded }: { eventId?: number; loaded: Loaded }) {
     tab,
     onTab: setTab,
     counts,
-    trackId: form.trackId,
+    trackKey: track ? entryKey(track) : '',
     layoutId: form.layoutId,
     onAddCar,
     onAddTrack,
   };
 
-  const draggedCar = cars.find((c) => `car:${c.id}` === dragging);
-  const draggedTrack = tracks.find((t) => `track:${t.id}` === dragging);
+  const draggedCar = cars.find((c) => `car:${entryKey(c)}` === dragging);
+  const draggedTrack = tracks.find((t) => `track:${entryKey(t)}` === dragging);
+  const cardOwner = (entry: Car | Track, list: (Car | Track)[]) => ({
+    text: versionLabel(entry, severalVersions(list), persons) || nameList(ownerNames(entry.owners, persons)),
+    online: anyOnline(entry.owners, persons),
+  });
 
   return (
     <DndContext
@@ -211,14 +261,23 @@ function Editor({ eventId, loaded }: { eventId?: number; loaded: Loaded }) {
             </div>
             <TrackPanel
               form={form}
-              track={track}
+              track={track ?? findEntry(tracks, form.trackId)}
+              owners={track ? nameList(ownerNames(track.owners, persons)) : ''}
               fallbackName={detail?.input.trackId === form.trackId ? detail.trackName : undefined}
               error={errors.track}
               change={change}
               onChoose={() => openLibrary('tracks')}
             />
             <div className="field-block">
-              <CarPicks cars={form.cars} catalogue={cars} names={detail?.carNames ?? {}} change={change} onSkins={setSkinsFor} />
+              <CarPicks
+                cars={form.cars}
+                catalogue={cars}
+                entries={picked}
+                people={persons}
+                names={detail?.carNames ?? {}}
+                change={change}
+                onSkins={setSkinsFor}
+              />
               <CarDrop onAdd={() => openLibrary('cars')} dragging={Boolean(dragging?.startsWith('car:'))} />
               {errors.cars && (
                 <p className="problem small" role="alert">
@@ -226,6 +285,11 @@ function Editor({ eventId, loaded }: { eventId?: number; loaded: Loaded }) {
                 </p>
               )}
             </div>
+            {away && (
+              <p className="callout" role="status">
+                {away}
+              </p>
+            )}
             <CommonFields form={form} errors={errors} change={change} />
             <div className="advanced-toggle">
               <button type="button" aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}>
@@ -247,7 +311,6 @@ function Editor({ eventId, loaded }: { eventId?: number; loaded: Loaded }) {
               <span className="slots wide-only">
                 <b>{slots}</b> <span className="dim">{slots === 1 ? 'slot' : 'slots'}</span>
               </span>
-              {helperOff && <p className="dim small reason">Vroom Helper is off. The event will get ready when it connects.</p>}
               <span className="row foot-actions">
                 <button type="button" className="btn" onClick={() => void save(false)} disabled={saving}>
                   Save draft
@@ -265,14 +328,14 @@ function Editor({ eventId, loaded }: { eventId?: number; loaded: Loaded }) {
         {draggedCar && (
           <div className="card drag-card">
             <div>
-              <CarCardBody car={draggedCar} />
+              <CarCardBody car={draggedCar} owner={cardOwner(draggedCar, cars)} />
             </div>
           </div>
         )}
         {draggedTrack && (
           <div className="card drag-card">
             <div>
-              <TrackCardBody track={draggedTrack} />
+              <TrackCardBody track={draggedTrack} owner={cardOwner(draggedTrack, tracks)} />
             </div>
           </div>
         )}

@@ -21,14 +21,14 @@ export function SkinDialog(props: {
   useEffect(() => {
     let current = true;
     setError('');
-    api.skins(car.carId).then(
+    api.skins(car.carId, car.version).then(
       (list) => current && setSkins(list),
       (e: unknown) => current && setError(errorMessage(e)),
     );
     return () => {
       current = false;
     };
-  }, [car.carId, attempt]);
+  }, [car.carId, car.version, attempt]);
 
   const chosen = car.skins[slot] ?? '';
   const nameOf = (id: string | undefined) => (id ? (skins?.find((s) => s.id === id)?.name ?? id) : 'Automatic');
