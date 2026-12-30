@@ -39,12 +39,18 @@ export async function toApiError(response: Response): Promise<ApiError> {
 
 export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   let response: Response;
+  // Forms and files go as they are; everything else as JSON.
+  const asIs = body instanceof FormData || body instanceof Blob;
   try {
     response = await fetch(path, {
       method,
       credentials: 'same-origin',
-      headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      // The browser names a form's type itself, with the boundary.
+      headers:
+        body === undefined || body instanceof FormData
+          ? undefined
+          : { 'Content-Type': body instanceof Blob ? 'application/zip' : 'application/json' },
+      body: body === undefined ? undefined : asIs ? body : JSON.stringify(body),
     });
   } catch {
     throw new ApiError(0, 'Cannot reach the server. Check that Tailscale is on.');

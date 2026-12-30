@@ -8,6 +8,7 @@ import { copyText } from '../lib/copy.ts';
 import { formatActivityTime, formatLastSeen, plural } from '../lib/format.ts';
 import { useApp } from '../state/app.tsx';
 import { useResource } from '../state/useResource.ts';
+import { Branding } from './admin/Branding.tsx';
 
 type Open =
   | { kind: 'add' }
@@ -96,6 +97,7 @@ export function Admin() {
   const activity = useResource(api.activity);
   const [open, setOpen] = useState<Open | null>(null);
   const [busy, setBusy] = useState(false);
+  const [tab, setTab] = useState<'accounts' | 'branding'>('accounts');
 
   const { reload: reloadUsers } = users;
   const { reload: reloadActivity } = activity;
@@ -155,8 +157,19 @@ export function Admin() {
     <div className="pg admin">
       <div className="page-head">
         <h1>Admin</h1>
-        {addButton('sm phone-only head-action')}
+        {tab === 'accounts' && addButton('sm phone-only head-action')}
       </div>
+      <div className="tabs admin-tabs" role="group" aria-label="Admin sections">
+        <button type="button" aria-pressed={tab === 'accounts'} onClick={() => setTab('accounts')}>
+          Accounts
+        </button>
+        <button type="button" aria-pressed={tab === 'branding'} onClick={() => setTab('branding')}>
+          Branding
+        </button>
+      </div>
+      {tab === 'branding' ? (
+        <Branding />
+      ) : (
       <div className="cols">
         <section aria-labelledby="accounts-title">
           <div className="row spread wide-only">
@@ -246,6 +259,7 @@ export function Admin() {
           </section>
         </div>
       </div>
+      )}
 
       {open?.kind === 'add' && (
         <AddAccount

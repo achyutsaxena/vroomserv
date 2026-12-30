@@ -10,15 +10,11 @@ import '@fontsource/exo-2/latin-800-italic.css';
 import '@fontsource/exo-2/latin-ext-700.css';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { branding } from '@branding';
 import { App } from './App.tsx';
-import { loadLogo } from './logo.ts';
+import { loadLook } from './look.ts';
 import './styles.css';
 
-document.title = branding.name;
-document.querySelector<HTMLLinkElement>('link[rel=icon]')!.href = branding.favicon;
-
-await loadLogo();
+await loadLook();
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

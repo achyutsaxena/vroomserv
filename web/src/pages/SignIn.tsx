@@ -1,16 +1,17 @@
-import { branding } from '@branding';
 import { useState, type FormEvent } from 'react';
 import { errorMessage } from '../api/client.ts';
 import { api } from '../api/index.ts';
 import type { Me } from '../api/types.ts';
 import { PasswordForm } from '../components/PasswordForm.tsx';
 import { Field, Logo } from '../components/ui.tsx';
+import { useLook } from '../look.ts';
 
 function Frame({ children }: { children: React.ReactNode }) {
+  const { background } = useLook();
   return (
     <main
       className="signin"
-      style={branding.background ? ({ '--wallpaper': `url("${branding.background}")` } as React.CSSProperties) : undefined}
+      style={background ? ({ '--wallpaper': `url("${background}")` } as React.CSSProperties) : undefined}
     >
       <div className="side">
         <Logo className="signin-logo" />

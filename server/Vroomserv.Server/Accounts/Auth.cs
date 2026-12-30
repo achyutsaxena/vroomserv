@@ -100,7 +100,8 @@ public class PasswordChangeMiddleware(RequestDelegate next)
         var path = context.Request.Path;
         if (context.SignedInUser() is { MustChangePassword: true } &&
             (path.StartsWithSegments("/api") || path.StartsWithSegments("/hubs/app")) &&
-            !Allowed.Contains(path.Value, StringComparer.OrdinalIgnoreCase))
+            (!Allowed.Contains(path.Value, StringComparer.OrdinalIgnoreCase) ||
+                path.StartsWithSegments("/api/branding") && !HttpMethods.IsGet(context.Request.Method)))
             throw new ApiException(403, "Choose a new password first.", "mustChangePassword");
         return next(context);
     }

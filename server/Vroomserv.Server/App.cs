@@ -53,6 +53,7 @@ public static class App
         services.AddSingleton<Connections>();
         services.AddSingleton<Notifier>();
         services.AddSingleton<ActivityLog>();
+        services.AddSingleton<BrandingStore>();
         services.AddSingleton<CatalogueStore>();
         services.AddSingleton<RaceFileStore>();
         services.AddSingleton<Transfers>();

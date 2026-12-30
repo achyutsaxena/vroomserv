@@ -1,6 +1,6 @@
-import { branding } from '@branding';
 import { useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router';
+import { useLook } from '../look.ts';
 import { useApp } from '../state/app.tsx';
 import { Dialog } from './Dialog.tsx';
 import { Menu } from './Menu.tsx';
@@ -13,6 +13,7 @@ export function Layout() {
   const [password, setPassword] = useState(false);
   const { pathname } = useLocation();
   const navigate = useNavigate();
+  const { name } = useLook();
   // The bottom bar is full on phones, so the helper page is in the menu there.
   const phone = useMediaQuery('(max-width: 759px)');
 
@@ -37,7 +38,7 @@ export function Layout() {
         Skip to content
       </a>
       <header className="top">
-        <NavLink to="/" className="brand" aria-label={`${branding.name}, race`}>
+        <NavLink to="/" className="brand" aria-label={`${name}, race`}>
           <Logo />
         </NavLink>
         <nav aria-label="Main">
