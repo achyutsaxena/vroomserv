@@ -1,6 +1,6 @@
 import { request } from './client.ts';
 import type {
-  Activity, Catalogue, DownloadPlan, EventDetail, EventInput, EventSummary, HelperStatus, Me, Person,
+  Activity, Branding, Catalogue, DownloadPlan, EventDetail, EventInput, EventSummary, HelperStatus, Me, Person,
   RaceStatus, SettingGroup, Skin, User,
 } from './types.ts';
 
@@ -8,6 +8,13 @@ const id = (value: string | number) => encodeURIComponent(value);
 const prepareQuery = (prepare: boolean) => (prepare ? '?prepare=true' : '');
 
 export const api = {
+  branding: () => request<Branding>('GET', '/api/branding'),
+  saveBranding: (form: FormData) => request<Branding>('PUT', '/api/branding', form),
+  /** Checks brandfiles and changes nothing; the logo comes as a `data:` address. */
+  checkBrandfiles: (zip: Blob) =>
+    request<{ name?: string | null; logo?: string | null }>('POST', '/api/branding/brandfiles?check=true', zip),
+  loadBrandfiles: (zip: Blob) => request<Branding>('POST', '/api/branding/brandfiles', zip),
+
   me: () => request<Me>('GET', '/api/auth/me'),
   login: (username: string, password: string) => request<Me>('POST', '/api/auth/login', { username, password }),
   logout: () => request<void>('POST', '/api/auth/logout'),

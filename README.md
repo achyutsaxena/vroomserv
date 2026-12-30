@@ -121,15 +121,41 @@ While a race is running, the **Race** and **Downloads** pages show which mods it
 
 If two people have different versions of the same mod, the list shows both. Everyone in a race needs the version the event uses, so download it from here if yours is different.
 
-## Your own logo
+## Your own look
 
-Name your logo `logo.png` (a PNG, up to 1 MB) and put it in the server's data folder. Then refresh the web page, and it replaces the name. To go back, delete the file.
+Give the server your group's name, logo and colours. Sign in as the admin, open **Admin** and choose **Branding**.
 
-|                    | Where to put `logo.png`                                                                                                                     |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Docker Compose** | Run `docker cp logo.png vroomserv:/data/`. If you changed the compose file to keep the data in a folder of your own, put it in that folder. |
-| **Windows**        | `%LOCALAPPDATA%\VroomHelper\server`, on the PC that runs the server. Paste that into the File Explorer address bar to open it.              |
-| **Linux program**  | The folder you set as `Vroomserv__DataPath`, for example `~/vroomserv`                                                                      |
+|                        | What you can use                    |
+| ---------------------- | ----------------------------------- |
+| **Group name**         | Up to 40 characters                 |
+| **Logo**               | PNG, JPEG, WebP or SVG, up to 1 MB  |
+| **Sign-in background** | PNG, JPEG or WebP, up to 5 MB       |
+| **Tab icon**           | PNG or SVG, up to 1 MB              |
+| **Colours**            | 15 colours, each with its own reset |
+
+A preview shows your changes. Everyone else sees them after you press **Save changes** and they refresh the page. An SVG with scripts or links to other files is refused.
+
+### Brandfiles
+
+**Save brandfiles** downloads the whole look as one zip. **Load brandfiles** puts it on another server, and replaces the look that server has.
+
+You can also make or change the zip yourself. It holds `branding.json` and the pictures, named `logo`, `background` and `icon`, for example `logo.png`. Everything is optional, and what you leave out goes back to the default.
+
+```json
+{
+  "name": "My Racing Group",
+  "colours": {
+    "accent": "#3f6ff0",
+    "highlight": "#ff9f45"
+  }
+}
+```
+
+The colour names are `background`, `topBar`, `panel`, `raised`, `line`, `accent`, `highlight`, `heading`, `mainButtonText`, `text`, `quietText`, `online`, `error`, `stopButton` and `stopButtonText`.
+
+The server keeps these files in the `branding` folder of its data folder. If your colours make the page unreadable, delete `branding.json` there and refresh the page.
+
+If you already use a `logo.png` in the data folder, it keeps working until you save a look in **Branding**. The logo is then copied there for you.
 
 ## Updating
 
