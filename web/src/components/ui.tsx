@@ -1,6 +1,5 @@
 import { useEffect, type ReactNode } from 'react';
-import { branding } from '@branding';
-import { logo } from '../logo.ts';
+import { useLook } from '../look.ts';
 import { useRetryingPicture } from './useRetryingPicture.ts';
 
 export function Dot({ tone = 'on' }: { tone?: 'on' | 'off' | 'bad' | 'wait' }) {
@@ -32,20 +31,22 @@ export function Empty({ children }: { children: ReactNode }) {
 
 /** The logo, or the name in its place. */
 export function Logo({ className }: { className?: string }) {
+  const { logo, name } = useLook();
   return logo ? (
-    <img className={className} src={logo} alt={branding.name} />
+    <img className={className} src={logo} alt={name} />
   ) : (
-    <span className={`wordmark ${className ?? ''}`}>{branding.name}</span>
+    <span className={`wordmark ${className ?? ''}`}>{name}</span>
   );
 }
 
 /** A lazily loaded picture, with the wallpaper standing in when there is none or it has not loaded. */
 export function Thumb({ src: url, className }: { src?: string | null; className?: string }) {
   const { src, fail } = useRetryingPicture(url);
+  const { background } = useLook();
   return (
     <img
       className={src ? className : `${className ?? ''} nopic`}
-      src={src ?? branding.background ?? BLANK}
+      src={src ?? background ?? BLANK}
       onError={src ? fail : undefined}
       alt=""
       loading="lazy"
@@ -58,6 +59,7 @@ export function Thumb({ src: url, className }: { src?: string | null; className?
 /** A box with a catalogue picture behind it, with the wallpaper in the same way. */
 export function Picture({ url, className, children }: { url?: string | null; className: string; children?: ReactNode }) {
   const { src, fail } = useRetryingPicture(url);
+  const { background } = useLook();
 
   // A background gives no error event, so load the same address once to find out.
   useEffect(() => {
@@ -76,8 +78,8 @@ export function Picture({ url, className, children }: { url?: string | null; cla
       style={
         src
           ? { backgroundImage: `url("${src}")` }
-          : branding.background
-            ? { backgroundImage: `url("${branding.background}")`, backgroundPosition: 'left center' }
+          : background
+            ? { backgroundImage: `url("${background}")`, backgroundPosition: 'left center' }
             : undefined
       }
     >

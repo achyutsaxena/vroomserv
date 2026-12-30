@@ -2,15 +2,34 @@
 
 The server, screens and Vroom Helper are built against this. Change it here first. JSON is camelCase, enums are camelCase strings, times are ISO 8601 UTC. User and event ids are integers, and optional fields are sent as null. Errors are `{ "message": "plain sentence for the user", "code"?: "..." }`.
 
-All `/api` routes need a signed-in user except branding, login, pairing and helper routes. Helper routes need the `X-Helper-Token` header, which also says whose helper it is, and `X-Helper-Protocol: 2`. While `mustChangePassword` is true, only `me`, `logout`, `change-password` and branding work (403, code `mustChangePassword`). Changing requests from another origin are refused.
+All `/api` routes need a signed-in user except reading the branding, login, pairing and helper routes. Helper routes need the `X-Helper-Token` header, which also says whose helper it is, and `X-Helper-Protocol: 2`. While `mustChangePassword` is true, only `me`, `logout`, `change-password` and reading the branding work (403, code `mustChangePassword`). Changing requests from another origin are refused.
 
 ## Branding
-Both routes are public, because the sign-in page needs them.
+A group's own name, pictures and colours, together called the look. What is not set keeps the look of the build. Reading is public, because the sign-in page needs it. Everything else is for the admin.
 
-| Route | Reply |
-|---|---|
-| GET `/api/branding` | `{logo:boolean}`, whether there is a logo to show |
-| GET `/branding/logo` | `logo.png` from the data folder, sent with `no-cache` and `nosniff`. 404 when there is none, it is not a PNG (checked by its signature) or it is over 1 MB |
+| Route | Body | Reply |
+|---|---|---|
+| GET `/api/branding` | | `Branding` = `{name?,logo?,background?,icon?,colours:{name:"#rrggbb"}}`. The pictures are addresses such as `/branding/logo?v=<version>`, where the version changes with the file. Only colours that were set are listed |
+| GET `/branding/logo`, `/branding/background`, `/branding/icon` | | The picture; 404 when there is none. Sent with `no-cache` and an ETag, `nosniff`, and `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox` |
+| PUT `/api/branding` (admin) | form data: `branding` = JSON `{name?,colours,reset:["logo"\|"background"\|"icon"]}`, and the new pictures as files `logo`, `background`, `icon` | `Branding`. The name and colours replace the earlier ones. A picture that is neither sent nor in `reset` stays |
+| GET `/api/branding/brandfiles` (admin) | | the brandfiles, as `<group-name>-brandfiles.zip`, or `vroomserv-brandfiles.zip` without a name |
+| POST `/api/branding/brandfiles?check=true` (admin) | the zip | `{name?,logo?}`, with the logo as a `data:` address. Checks everything and changes nothing |
+| POST `/api/branding/brandfiles` (admin) | the zip | `Branding`. Replaces the whole look; what the zip does not have goes back to the default |
+
+A bad request changes nothing: 400 with a sentence that says what is wrong, and as `code` the part it is about: `name`, `colours`, `logo`, `background`, `icon` or `brandfiles`. Saving and loading are written to the activity list.
+
+**Files.** The look is `<data>/branding/`: `branding.json` and at most one each of `logo`, `background` and `icon`, with `.png`, `.jpg`, `.jpeg`, `.webp` or `.svg`. The brandfiles are a zip of the same files. In a zip the files may be inside a folder, other files are ignored, and the same name twice is refused.
+
+```
+{ "name": "Grassland Racing", "colours": { "accent": "#2f9460", "highlight": "#c8b380" } }
+```
+
+- **Name:** 1 to 40 characters.
+- **Colours:** `background`, `topBar`, `panel`, `raised`, `line`, `accent`, `highlight`, `heading`, `mainButtonText`, `text`, `quietText`, `online`, `error`, `stopButton`, `stopButtonText`. Six-digit hex only.
+- **Pictures:** logo PNG, JPEG, WebP or SVG up to 1 MB; background PNG, JPEG or WebP up to 5 MB; icon PNG or SVG up to 1 MB. The type is taken from the content, not the name.
+- **SVG:** refused, never cleaned, when it is not UTF-8 or not well formed, declares entities, or has scripts, event handlers, embedded web pages, style sheets from elsewhere, or links to anything but its own parts and embedded PNG, JPEG, WebP or GIF pictures.
+- **Changed by hand:** the files are read when asked for, so a refresh shows the change. A part that breaks a rule is left out and the rest is used.
+- **Older servers:** `logo.png` directly in the data folder is the logo while there is no `<data>/branding/`. The first save copies it there, unless the logo is reset.
 
 ## Accounts
 | Route | Body | Reply |

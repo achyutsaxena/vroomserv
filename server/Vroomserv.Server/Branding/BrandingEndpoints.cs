@@ -1,40 +1,141 @@
+using System.Text;
+using System.Text.Json;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Net.Http.Headers;
+using Vroomserv.Server.Accounts;
+using Vroomserv.Server.Activity;
 using Vroomserv.Server.Web;
 
 namespace Vroomserv.Server.Branding;
 
-/// <summary>A group's own logo: logo.png in the data folder. Public, as the sign-in page shows it.</summary>
+/// <summary>A group's own name, pictures and colours. Reading is public, as the sign-in page shows them.</summary>
 public static class BrandingEndpoints
 {
-    public const int MaxLogoBytes = 1024 * 1024;
-    private static ReadOnlySpan<byte> Signature => [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+    private const int MaxPictureRequest = 7 * 1024 * 1024 + BrandingStore.MaxTextBytes;
 
     public static void MapBranding(this IEndpointRouteBuilder app)
     {
-        app.MapGet("/api/branding", (AppOptions options) => new { logo = ReadLogo(options) is not null });
+        app.MapGet("/api/branding", (BrandingStore store) => View(store.Read()));
+        foreach (var part in BrandingStore.Parts)
+            app.MapGet("/branding/" + part, (BrandingStore store, HttpContext context) => Serve(store, part, context));
 
-        app.MapGet("/branding/logo", (AppOptions options, HttpContext context) =>
-        {
-            context.Response.Headers.CacheControl = "no-cache";
-            context.Response.Headers.XContentTypeOptions = "nosniff";
-            return ReadLogo(options) is { } bytes
-                ? Results.Bytes(bytes, "image/png")
-                : Results.Json(new ErrorBody("There is no logo."), statusCode: 404);
-        });
+        var admin = app.MapGroup("/api/branding").RequireAuthorization(Auth.AdminPolicy);
+        // Above the real limits, so that the checks can say why.
+        admin.MapPut("", Change).WithMetadata(new RequestSizeLimitAttribute(2 * MaxPictureRequest));
+        admin.MapGet("/brandfiles", Download);
+        admin.MapPost("/brandfiles", Load).WithMetadata(new RequestSizeLimitAttribute(2 * Brandfiles.MaxBytes));
     }
 
-    /// <summary>The logo, or null when there is none or it is not a PNG within the limit.</summary>
-    private static byte[]? ReadLogo(AppOptions options)
+    private static object View(Look look)
     {
+        string? Address(string part) =>
+            look.Pictures.TryGetValue(part, out var picture) ? $"/branding/{part}?v={picture.Version}" : null;
+        return new
+        {
+            name = look.Name, logo = Address("logo"), background = Address("background"), icon = Address("icon"),
+            colours = look.Colours,
+        };
+    }
+
+    private static IResult Serve(BrandingStore store, string part, HttpContext context)
+    {
+        var headers = context.Response.Headers;
+        headers.CacheControl = "no-cache";
+        headers.XContentTypeOptions = "nosniff";
+        headers.ContentSecurityPolicy = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox";
+        return store.Read().Pictures.TryGetValue(part, out var picture)
+            ? Results.Bytes(picture.Bytes, PictureCheck.ContentType(picture.Extension),
+                entityTag: new EntityTagHeaderValue($"\"{picture.Version}\""))
+            : Results.Json(new ErrorBody("There is no picture."), statusCode: 404);
+    }
+
+    private static async Task<object> Change(HttpContext context, BrandingStore store, ActivityLog activity)
+    {
+        if (!context.Request.HasFormContentType) throw ApiException.BadRequest("The request was not understood.");
+        IFormCollection form;
         try
         {
-            var file = new FileInfo(Path.Combine(options.DataPath, "logo.png"));
-            if (!file.Exists || file.Length > MaxLogoBytes) return null;
-            var bytes = File.ReadAllBytes(file.FullName);
-            return bytes.AsSpan().StartsWith(Signature) ? bytes : null;
+            form = await context.Request.ReadFormAsync(context.RequestAborted);
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        catch (Exception e) when (e is InvalidDataException or BadHttpRequestException)
         {
-            return null;
+            throw ApiException.BadRequest("Those files are too large, or did not arrive whole.");
         }
+
+        Look look;
+        var reset = new List<string>();
+        try
+        {
+            var json = Encoding.UTF8.GetBytes(form["branding"].ToString());
+            look = BrandingStore.ReadText(json, strict: true);
+            using var document = JsonDocument.Parse(json);
+            if (document.RootElement.TryGetProperty("reset", out var list) && list.ValueKind != JsonValueKind.Null)
+                reset = list.Deserialize<List<string>>()!;
+        }
+        catch (JsonException)
+        {
+            throw ApiException.BadRequest("The request was not understood.");
+        }
+
+        foreach (var part in BrandingStore.Parts)
+        {
+            if (form.Files.GetFile(part) is not { } file) continue;
+            await using var stream = file.OpenReadStream();
+            var bytes = await ReadUpTo(stream, PictureCheck.MaxBytes(part), context.RequestAborted);
+            look.Pictures[part] = new Picture(bytes, PictureCheck.Check(part, bytes));
+        }
+
+        store.Save(look, reset, replaceAll: false);
+        await activity.AddAsync($"{context.SignedInUser()!.Username} changed the branding.");
+        return View(store.Read());
+    }
+
+    private static IResult Download(BrandingStore store)
+    {
+        var look = store.Read();
+        var name = string.Join('-', new string((look.Name ?? "").ToLowerInvariant()
+            .Select(c => char.IsLetterOrDigit(c) ? c : ' ').ToArray()).Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        return Results.File(Brandfiles.Write(look), "application/zip",
+            $"{(name.Length > 0 ? name : "vroomserv")}-brandfiles.zip");
+    }
+
+    private static async Task<object> Load(HttpContext context, BrandingStore store, ActivityLog activity,
+        bool check = false)
+    {
+        var tooLarge = new ApiException(400, "Brandfiles can be 10 MB at most.", "brandfiles");
+        byte[] bytes;
+        try
+        {
+            bytes = await ReadUpTo(context.Request.Body, Brandfiles.MaxBytes, context.RequestAborted);
+        }
+        catch (BadHttpRequestException)
+        {
+            throw tooLarge;
+        }
+        if (bytes.Length > Brandfiles.MaxBytes) throw tooLarge;
+
+        var look = Brandfiles.Read(bytes);
+        if (check)
+            return new
+            {
+                name = look.Name,
+                logo = look.Pictures.TryGetValue("logo", out var logo)
+                    ? $"data:{PictureCheck.ContentType(logo.Extension)};base64,{Convert.ToBase64String(logo.Bytes)}"
+                    : null,
+            };
+        store.Save(look, [], replaceAll: true);
+        await activity.AddAsync($"{context.SignedInUser()!.Username} loaded brandfiles.");
+        return View(store.Read());
+    }
+
+    /// <summary>The whole stream, or one byte more than the limit when it is longer.</summary>
+    private static async Task<byte[]> ReadUpTo(Stream stream, int limit, CancellationToken cancel)
+    {
+        var buffer = new MemoryStream();
+        var chunk = new byte[65536];
+        int read;
+        while (buffer.Length <= limit && (read = await stream.ReadAsync(chunk, cancel)) > 0)
+            buffer.Write(chunk, 0, (int)Math.Min(read, limit + 1 - buffer.Length));
+        return buffer.ToArray();
     }
 }

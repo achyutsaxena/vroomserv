@@ -6,7 +6,7 @@ import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Plugin } from 'vite';
 import { WebSocketServer, type WebSocket } from 'ws';
-import type { DownloadPlan, EventInput, Me, PlanItem, PlanPart } from '../src/api/types.ts';
+import type { Branding, DownloadPlan, EventInput, Me, Part, PlanItem, PlanPart } from '../src/api/types.ts';
 import {
   makeState, runningRace, schema, stoppedRace, summarise, usualInput,
   type MockEvent, type MockState, type MockUser,
@@ -14,9 +14,16 @@ import {
 
 const assets = fileURLToPath(new URL('../../design/assets/', import.meta.url));
 const RECORD = '\x1e';
+const EMPTY_ZIP = 'PK\x05\x06' + '\0'.repeat(18);
+const PARTS: Part[] = ['logo', 'background', 'icon'];
 
 let state: MockState = makeState();
 let nextId = 100;
+/** The server's own look: nothing is set at first. */
+let look: { name?: string; colours: Branding['colours']; pictures: Partial<Record<Part, { type: string; bytes: Buffer; version: number }>> } = {
+  colours: {},
+  pictures: {},
+};
 const sockets = new Set<WebSocket>();
 
 function push(target: string, ...args: unknown[]) {
@@ -184,6 +191,7 @@ function control(body: Record<string, unknown>) {
   switch (body.do) {
     case 'reset':
       state = makeState();
+      look = { colours: {}, pictures: {} };
       break;
     // A PC pairs and sends its library.
     case 'connect':
@@ -253,7 +261,59 @@ function sendZip(res: ServerResponse, owners: number[], name: string) {
   if (state.failDownloads) throw new Fail(502, 'Vroom Helper did not send the files.');
   res.setHeader('Content-Type', 'application/zip');
   res.setHeader('Content-Disposition', `attachment; filename="${name}.zip"`);
-  res.end('PK\x05\x06' + '\0'.repeat(18));
+  res.end(EMPTY_ZIP);
+}
+
+const brandingView = (): Branding => ({
+  name: look.name ?? null,
+  colours: look.colours,
+  ...Object.fromEntries(PARTS.map((p) => [p, look.pictures[p] ? `/branding/${p}?v=${look.pictures[p].version}` : null])),
+});
+
+/** The look a loaded zip gives here, whatever is in it. */
+const sampleLook = {
+  name: 'Apex Night Racing',
+  colours: {
+    background: '#080b1a', topBar: '#0b1024', panel: '#121935', raised: '#1c2650', line: '#2f3d73', accent: '#3f6ff0',
+    highlight: '#ff9f45', heading: '#f2f4ff', mainButtonText: '#121935', text: '#e6e9f7', quietText: '#9aa5cc',
+    error: '#ff7a7a', stopButton: '#3d1a26', stopButtonText: '#ffb3c0',
+  },
+};
+
+/** Changing, saving and loading the look, for the admin. A picture with "<script" in it is refused. */
+async function branding(req: IncomingMessage, res: ServerResponse, url: URL) {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(chunk as Buffer);
+  const body = Buffer.concat(chunks);
+  if (req.method === 'PUT' && url.pathname === '/api/branding') {
+    const form = await new Response(body, { headers: { 'content-type': req.headers['content-type'] ?? '' } }).formData();
+    const change = JSON.parse(String(form.get('branding'))) as { name?: string; colours: Branding['colours']; reset: Part[] };
+    const pictures = { ...look.pictures };
+    for (const part of PARTS) {
+      if (change.reset.includes(part)) delete pictures[part];
+      const file = form.get(part);
+      if (!(file instanceof File)) continue;
+      const bytes = Buffer.from(await file.arrayBuffer());
+      if (bytes.includes('<script')) throw new Fail(400, 'This SVG has a script in it, so it was not used. Choose another file.', part);
+      pictures[part] = { type: file.type, bytes, version: Date.now() };
+    }
+    look = { name: change.name, colours: change.colours, pictures };
+    log('Alex changed the branding.');
+    return json(res, 200, brandingView());
+  }
+  if (req.method === 'GET' && url.pathname === '/api/branding/brandfiles') {
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', 'attachment; filename="vroomserv-brandfiles.zip"');
+    return void res.end(EMPTY_ZIP);
+  }
+  if (req.method === 'POST' && url.pathname === '/api/branding/brandfiles') {
+    if (body.subarray(0, 2).toString() !== 'PK') throw new Fail(400, 'That file is not a zip.', 'brandfiles');
+    if (url.searchParams.get('check') === 'true') return json(res, 200, { name: sampleLook.name, logo: null });
+    look = { ...sampleLook, pictures: {} };
+    log('Alex loaded brandfiles.');
+    return json(res, 200, brandingView());
+  }
+  throw new Fail(404, 'Not found.');
 }
 
 type Handler = (ctx: {
@@ -429,9 +489,21 @@ async function handle(req: IncomingMessage, res: ServerResponse, next: () => voi
     res.setHeader('Cache-Control', 'max-age=3600');
     return void createReadStream(file).pipe(res);
   }
+  if (path.startsWith('/branding/')) {
+    const picture = look.pictures[basename(path) as Part];
+    if (!picture) return json(res, 404, { message: 'There is no picture.' });
+    res.setHeader('Content-Type', picture.type);
+    res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox");
+    return void res.end(picture.bytes);
+  }
   if (!path.startsWith('/api/') && !path.startsWith('/hubs/')) return next();
 
   try {
+    if (path === '/api/branding' && method === 'GET') return json(res, 200, brandingView());
+    if (path === '/api/branding' || path.startsWith('/api/branding/')) {
+      if (userOf(req)?.role !== 'admin') throw new Fail(userOf(req) ? 403 : 401, 'Only the admin can do this.');
+      return await branding(req, res, url);
+    }
     if (path === '/hubs/app/negotiate') {
       if (!userOf(req)) throw new Fail(401, 'Sign in first.');
       const connectionId = Math.random().toString(36).slice(2);
@@ -451,7 +523,6 @@ async function handle(req: IncomingMessage, res: ServerResponse, next: () => voi
       res.setHeader('Set-Cookie', `mock=${user.id}; Path=/; HttpOnly; SameSite=Strict`);
       return json(res, 200, me(user));
     }
-    if (path === '/api/branding') return json(res, 200, { logo: false });
     const user = userOf(req);
     if (!user) throw new Fail(401, 'Sign in first.');
     if (user.mustChange && !/^\/api\/auth\/(me|logout|change-password)$/.test(path)) {

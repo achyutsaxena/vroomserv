@@ -1,4 +1,19 @@
 // Shapes from docs/api.md. Keep the two in step. Optional fields arrive as null.
+export type ColourName =
+  | 'background' | 'topBar' | 'panel' | 'raised' | 'line' | 'accent' | 'highlight' | 'heading'
+  | 'mainButtonText' | 'text' | 'quietText' | 'online' | 'error' | 'stopButton' | 'stopButtonText';
+export type Colours = Partial<Record<ColourName, string>>;
+export type Part = 'logo' | 'background' | 'icon';
+
+/** A group's own look. Only what was set is there. */
+export interface Branding {
+  name?: string | null;
+  logo?: string | null;
+  background?: string | null;
+  icon?: string | null;
+  colours: Colours;
+}
+
 export interface Me {
   id: number;
   username: string;
